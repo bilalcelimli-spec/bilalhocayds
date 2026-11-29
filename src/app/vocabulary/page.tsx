@@ -1,9 +1,14 @@
 import { VocabularyPracticePanel } from "@/src/components/vocabulary/vocabulary-practice-panel";
 import { authOptions } from "@/src/auth";
-import { getOrCreateStudentDailyContent, regenerateStudentDailyContent } from "@/src/lib/student-daily-content";
+import {
+	canAccessDailyContentModule,
+	getOrCreateStudentDailyContent,
+	regenerateStudentDailyContentManually,
+} from "@/src/lib/student-daily-content";
 import { DailyContentModule } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth";
+import { redirect } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, BookMarked, CheckCircle2, Layers, RotateCcw, Sparkles, Target, TrendingUp, Zap } from "lucide-react";
 
@@ -16,25 +21,39 @@ const LEVEL_COLOR: Record<string, string> = {
 	C2: "border-amber-500/25 bg-amber-500/10 text-amber-300",
 };
 
-export default async function VocabularyPage() {
+export default async function VocabularyPage({ searchParams }: { searchParams?: Promise<{ yenileme?: string }> }) {
 	async function refreshTodayContentAction() {
 		"use server";
 
 		const actionSession = await getServerSession(authOptions);
 		if (!actionSession?.user?.id) return;
 
-		await Promise.all([
-			regenerateStudentDailyContent(actionSession.user.id, DailyContentModule.VOCABULARY),
-			regenerateStudentDailyContent(actionSession.user.id, DailyContentModule.READING),
-		]);
+		const userId = actionSession.user.id;
+		const role = actionSession.user.role;
+		// Yalnızca erişimi olan modüller yeniden üretilir; modül başına günlük üst sınır vardır.
+		const results = await Promise.all(
+			[DailyContentModule.VOCABULARY, DailyContentModule.READING].map(async (moduleKey) =>
+				(await canAccessDailyContentModule(userId, role, moduleKey))
+					? regenerateStudentDailyContentManually(userId, moduleKey)
+					: { limited: false },
+			),
+		);
 
-		revalidatePath("/vocabulary");
 		revalidatePath("/reading");
+		revalidatePath("/vocabulary");
 		revalidatePath("/dashboard");
+
+		if (results.some((result) => result.limited)) {
+			redirect("/vocabulary?yenileme=limit");
+		}
 	}
 
 	const session = await getServerSession(authOptions);
-	if (!session?.user?.id) return null;
+	if (!session?.user?.id) redirect("/login?callbackUrl=/vocabulary");
+	if (!(await canAccessDailyContentModule(session.user.id, session.user.role, DailyContentModule.VOCABULARY))) {
+		redirect("/pricing");
+	}
+	const refreshLimited = (searchParams ? await searchParams : undefined)?.yenileme === "limit";
 
 	const vocab = await getOrCreateStudentDailyContent(session.user.id, DailyContentModule.VOCABULARY);
 	const todayWords = vocab.items;
@@ -61,6 +80,9 @@ export default async function VocabularyPage() {
 						<span className="hidden rounded-full border border-amber-500/20 bg-amber-500/10 px-3 py-1 text-[11px] font-bold uppercase tracking-[0.15em] text-amber-400 sm:inline-flex">
 							{new Date().toLocaleDateString("tr-TR", { day: "numeric", month: "long" })}
 						</span>
+						{refreshLimited ? (
+							<span className="text-xs text-amber-300">Günlük yenileme hakkın doldu.</span>
+						) : null}
 						<form action={refreshTodayContentAction}>
 							<button
 								type="submit"

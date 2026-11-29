@@ -105,21 +105,29 @@ export async function POST(request: Request) {
     return textResponse("OK");
   }
 
-  if (merchantOid.startsWith("livep")) {
+  // "mlivep": eski mobil uygulama sürümünün ürettiği referanslar (geriye dönük uyumluluk).
+  if (merchantOid.startsWith("livep") || merchantOid.startsWith("mlivep")) {
     const nextStatus = status === "success" ? "PAID" : "FAILED";
-    await prisma.liveClassPurchase
-      .updateMany({
-        where: { referenceId: merchantOid },
+    let changed = 0;
+    try {
+      // Yalnızca bekleyen satın almalar güncellenir: tekrarlanan veya geç gelen
+      // bildirimler ödenmiş kaydı bozamaz ve e-postayı ikinci kez göndermez.
+      const updated = await prisma.liveClassPurchase.updateMany({
+        where: { referenceId: merchantOid, status: "PENDING" },
         data: {
           status: nextStatus,
           providerMessage: status === "success" ? "PayTR callback success" : failedReasonMsg || failedReasonCode || "PayTR callback failed",
           ...(status === "success" ? { paidAt: new Date() } : {}),
         },
-      })
-      .catch(() => null);
+      });
+      changed = updated.count;
+    } catch (error) {
+      console.error("[paytr/callback] Live class purchase update failed", { merchantOid, error });
+      return textResponse("PAYTR notification failed", 500);
+    }
 
     // Send confirmation email on successful purchase
-    if (status === "success") {
+    if (status === "success" && changed > 0) {
       const purchase = await prisma.liveClassPurchase
         .findFirst({
           where: { referenceId: merchantOid },

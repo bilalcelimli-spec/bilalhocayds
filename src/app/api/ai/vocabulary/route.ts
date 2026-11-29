@@ -1,61 +1,8 @@
-import { getServerSession } from "next-auth";
-import { NextResponse } from "next/server";
+import { DailyContentModule } from "@prisma/client";
 
-import { createAiProfileOverridesFromStudentContext, getDailyVocabulary } from "@/src/lib/ai-content";
-import { authOptions } from "@/src/auth";
-import { prisma } from "@/src/lib/prisma";
-import { buildAiApiResponse, inferFallbackReasonFromModel } from "@/src/lib/ai-api-response";
-import { assessVocabularyModuleQuality } from "@/src/lib/ai-quality";
+import { createWebDailyContentHandler } from "@/src/lib/ai-daily-content-api";
 
-export async function GET() {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  const profile = await prisma.studentProfile.findUnique({
-    where: { userId: session.user.id },
-    select: {
-      interestTags: true,
-      targetExam: true,
-      targetScore: true,
-      currentLevel: true,
-      dailyGoalMinutes: true,
-    },
-  });
-  const data = await getDailyVocabulary({
-    profile: createAiProfileOverridesFromStudentContext({
-      targetExam: profile?.targetExam,
-      currentLevel: profile?.currentLevel,
-      targetScore: profile?.targetScore,
-      dailyGoalMinutes: profile?.dailyGoalMinutes,
-      interestTags: profile?.interestTags,
-      focusSkill: "vocabulary",
-    }),
-  });
+export const dynamic = "force-dynamic";
 
-  const quality = assessVocabularyModuleQuality(data);
-  const modelFallback = data.model.includes("local");
-  const usedFallback = modelFallback || !quality.passed;
-
-  return Response.json(
-    buildAiApiResponse({
-      data,
-      ai: {
-        model: data.model,
-        providerAvailable: !data.model.includes("local"),
-        traceId: null,
-        latencyMs: null,
-        attempts: null,
-        usedFallback,
-        fallbackReason: modelFallback
-          ? inferFallbackReasonFromModel(data.model)
-          : !quality.passed
-            ? "quality_threshold_not_met"
-            : null,
-        errorType: null,
-        qualityScore: quality.qualityScore,
-        qualityChecks: quality.qualityChecks,
-      },
-    }),
-  );
-}
+// Oturum + paket erişimi zorunlu; öğrencinin o güne ait önbellekteki içeriği döner.
+export const GET = createWebDailyContentHandler(DailyContentModule.VOCABULARY);

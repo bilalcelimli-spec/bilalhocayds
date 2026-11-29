@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { jwtVerify } from "jose";
 import { z } from "zod";
 import { prisma } from "@/src/lib/prisma";
-import { paytrCheckout } from "@/lib/payment/paytr-checkout";
+import { paytrCheckout, type PaytrCheckoutResult } from "@/lib/payment/paytr-checkout";
+import { createSubscriptionOrderReferenceId, failSubscriptionOrder } from "@/src/lib/subscription-orders";
 
 function getJwtSecret(): Uint8Array {
   const secret = process.env.NEXTAUTH_SECRET;
@@ -23,6 +24,7 @@ async function getUserId(req: NextRequest): Promise<string | null> {
 
 const schema = z.object({
   planId: z.string().min(1),
+  billingCycle: z.enum(["MONTHLY", "YEARLY"]).default("MONTHLY"),
   fullName: z.string().min(2).max(120),
   phone: z.string().min(10).max(20),
 });
@@ -38,7 +40,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Geçersiz istek." }, { status: 400 });
   }
 
-  const { planId, fullName, phone } = body.data;
+  const { planId, billingCycle, fullName, phone } = body.data;
 
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -51,34 +53,57 @@ export async function POST(req: NextRequest) {
 
   const plan = await prisma.plan.findUnique({
     where: { id: planId },
-    select: { id: true, name: true, monthlyPrice: true, isActive: true },
+    select: { id: true, name: true, monthlyPrice: true, yearlyPrice: true, isActive: true },
   });
 
   if (!plan || !plan.isActive) {
     return NextResponse.json({ error: "Plan bulunamadı." }, { status: 404 });
   }
 
-  if (!plan.monthlyPrice || plan.monthlyPrice <= 0) {
+  const amount = billingCycle === "YEARLY" ? plan.yearlyPrice : plan.monthlyPrice;
+
+  if (!amount || amount <= 0) {
     return NextResponse.json({ error: "Bu plan için fiyat bilgisi yok." }, { status: 400 });
   }
 
   const normalizedPhone = phone.replace(/\D/g, "");
   const userIp = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "127.0.0.1";
-  const referenceId = `mplan${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
+  // Web ile aynı akış: bekleyen sipariş oluşturulur, abonelik yalnızca başarılı
+  // PayTR callback'iyle (subo… referansı) açılır.
+  const referenceId = createSubscriptionOrderReferenceId();
 
-  const result = await paytrCheckout({
-    planName: plan.name,
-    amount: plan.monthlyPrice,
-    email: user.email,
-    phone: normalizedPhone,
-    userName: fullName.trim(),
-    userIp,
-    userId,
-    referenceId,
+  await prisma.subscriptionOrder.create({
+    data: {
+      referenceId,
+      userId,
+      planId: plan.id,
+      planName: plan.name,
+      billingCycle,
+      amount,
+      email: user.email,
+      fullName: fullName.trim(),
+      phone: normalizedPhone,
+    },
   });
 
-  if (!result.success) {
-    return NextResponse.json({ error: "Ödeme başlatılamadı." }, { status: 500 });
+  let result: PaytrCheckoutResult;
+  try {
+    result = await paytrCheckout({
+      planName: plan.name,
+      amount,
+      email: user.email,
+      phone: normalizedPhone,
+      userName: fullName.trim(),
+      userIp,
+      userId,
+      referenceId,
+    });
+  } catch (error) {
+    console.error("[api/payment/mobile/plan] PayTR checkout failed", error);
+    await failSubscriptionOrder(referenceId, error instanceof Error ? error.message : "PayTR odeme baslatilamadi.").catch(
+      () => null,
+    );
+    return NextResponse.json({ error: "Ödeme başlatılamadı." }, { status: 502 });
   }
 
   return NextResponse.json({

@@ -309,6 +309,8 @@ model StudentDailyContent {
   moduleKey   DailyContentModule
   contentJson Json
   generatedAt DateTime           @default(now())
+  // Öğrencinin "Yenile" ile o gün kaç kez yeniden ürettiği (AI maliyet sınırı).
+  manualRegenerationCount Int    @default(0)
   createdAt   DateTime           @default(now())
   updatedAt   DateTime           @updatedAt
 

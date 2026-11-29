@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { jwtVerify } from "jose";
 import { z } from "zod";
 import { prisma } from "@/src/lib/prisma";
-import { paytrCheckout } from "@/lib/payment/paytr-checkout";
+import { paytrCheckout, type PaytrCheckoutResult } from "@/lib/payment/paytr-checkout";
 
 function getJwtSecret(): Uint8Array {
   const secret = process.env.NEXTAUTH_SECRET;
@@ -68,7 +68,8 @@ export async function POST(req: NextRequest) {
 
   const normalizedPhone = phone.replace(/\D/g, "");
   const userIp = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "127.0.0.1";
-  const referenceId = `mlivep${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
+  // Callback "livep" önekine göre eşleştirir; mobil siparişler de aynı öneki kullanmalı.
+  const referenceId = `livep${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
 
   await prisma.liveClassPurchase.create({
     data: {
@@ -82,19 +83,27 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  const result = await paytrCheckout({
-    planName: `Tek Ders - ${liveClass.title}`,
-    amount: liveClass.singlePrice,
-    email: user.email,
-    phone: normalizedPhone,
-    userName: fullName.trim(),
-    userIp,
-    userId,
-    referenceId,
-  });
-
-  if (!result.success) {
-    return NextResponse.json({ error: "Ödeme başlatılamadı." }, { status: 500 });
+  let result: PaytrCheckoutResult;
+  try {
+    result = await paytrCheckout({
+      planName: `Tek Ders - ${liveClass.title}`,
+      amount: liveClass.singlePrice,
+      email: user.email,
+      phone: normalizedPhone,
+      userName: fullName.trim(),
+      userIp,
+      userId,
+      referenceId,
+    });
+  } catch (error) {
+    console.error("[api/payment/mobile/live-class] PayTR checkout failed", error);
+    await prisma.liveClassPurchase
+      .updateMany({
+        where: { referenceId, status: "PENDING" },
+        data: { status: "FAILED", providerMessage: error instanceof Error ? error.message.slice(0, 500) : "PayTR hatası" },
+      })
+      .catch(() => null);
+    return NextResponse.json({ error: "Ödeme başlatılamadı." }, { status: 502 });
   }
 
   return NextResponse.json({
