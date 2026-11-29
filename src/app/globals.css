@@ -41,3 +41,25 @@ a {
   background: rgba(212, 168, 67, 0.30);
   color: #0a0b0f;
 }
+/* Homepage hero slider: the active tab's progress bar doubles as the autoplay timer. */
+@keyframes hero-slider-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.hero-slider-progress {
+  animation-name: hero-slider-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* No animation means no animationend, so the slider never auto-advances. */
+  .hero-slider-progress {
+    animation: none;
+  }
+}
