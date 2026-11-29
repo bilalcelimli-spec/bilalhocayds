@@ -214,10 +214,32 @@ async function generateStudentDailyContent<M extends DailyContentModule>(
   }) as Promise<StudentDailyContentMap[M]>;
 }
 
+// Aynı kullanıcı/gün/modül için eşzamanlı istekler (ör. dashboard + sayfa + API)
+// içeriği tek bir kez üretsin diye süreç içi tekilleştirme.
+const inFlightDailyContent = new Map<string, Promise<unknown>>();
+
 export async function getOrCreateStudentDailyContent<M extends DailyContentModule>(
   userId: string,
   moduleKey: M,
   date = new Date(),
+): Promise<StudentDailyContentMap[M]> {
+  const inFlightKey = `${userId}:${getIstanbulDayKey(date)}:${moduleKey}`;
+  const pending = inFlightDailyContent.get(inFlightKey);
+  if (pending) {
+    return pending as Promise<StudentDailyContentMap[M]>;
+  }
+
+  const task = loadOrCreateStudentDailyContent(userId, moduleKey, date).finally(() => {
+    inFlightDailyContent.delete(inFlightKey);
+  });
+  inFlightDailyContent.set(inFlightKey, task);
+  return task;
+}
+
+async function loadOrCreateStudentDailyContent<M extends DailyContentModule>(
+  userId: string,
+  moduleKey: M,
+  date: Date,
 ): Promise<StudentDailyContentMap[M]> {
   const dayKey = getIstanbulDayKey(date);
   const existing = await prisma.studentDailyContent.findUnique({
@@ -265,6 +287,52 @@ export async function getOrCreateStudentDailyContent<M extends DailyContentModul
   });
 
   return generated;
+}
+
+export const MAX_MANUAL_REGENERATIONS_PER_DAY = 3;
+
+/**
+ * Öğrencinin "Yenile" butonu için: modül başına günde en fazla
+ * MAX_MANUAL_REGENERATIONS_PER_DAY kez yeniden üretim yapılır.
+ * Sınır aşıldıysa mevcut içerik korunur ve `limited: true` döner.
+ */
+export async function regenerateStudentDailyContentManually(
+  userId: string,
+  moduleKey: DailyContentModule,
+  date = new Date(),
+): Promise<{ limited: boolean }> {
+  const dayKey = getIstanbulDayKey(date);
+  const existing = await prisma.studentDailyContent.findUnique({
+    where: { userId_dayKey_moduleKey: { userId, dayKey, moduleKey } },
+    select: { manualRegenerationCount: true },
+  });
+
+  if ((existing?.manualRegenerationCount ?? 0) >= MAX_MANUAL_REGENERATIONS_PER_DAY) {
+    return { limited: true };
+  }
+
+  await regenerateStudentDailyContent(userId, moduleKey, date);
+  await prisma.studentDailyContent.update({
+    where: { userId_dayKey_moduleKey: { userId, dayKey, moduleKey } },
+    data: { manualRegenerationCount: { increment: 1 } },
+  });
+
+  return { limited: false };
+}
+
+export function hasDailyContentModuleAccess(access: StudentFeatureAccessState, moduleKey: DailyContentModule) {
+  if (moduleKey === DailyContentModule.READING) return access.hasReadingAccess;
+  if (moduleKey === DailyContentModule.VOCABULARY) return access.hasVocabAccess;
+  return access.hasGrammarAccess;
+}
+
+/** Öğretmen ve admin her modüle erişir; öğrenciler paket/manuel erişime göre. */
+export async function canAccessDailyContentModule(userId: string, role: string | null | undefined, moduleKey: DailyContentModule) {
+  if (role === "ADMIN" || role === "TEACHER") {
+    return true;
+  }
+
+  return hasDailyContentModuleAccess(await getEffectiveStudentAccess(userId), moduleKey);
 }
 
 export async function regenerateStudentDailyContent<M extends DailyContentModule>(

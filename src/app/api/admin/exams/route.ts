@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 
 import { authOptions } from "@/src/auth";
 import { examModule } from "@/src/lib/prisma";
+import { deleteExamSafely } from "@/src/lib/safe-delete";
 
 type ExamPayload = {
   id?: string;
@@ -186,6 +187,15 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "Sınav id zorunludur." }, { status: 400 });
   }
 
-  await examModule.delete({ where: { id } });
-  return NextResponse.json({ success: true });
+  // Satışı/denemesi olan sınav silinmez, arşivlenir.
+  const result = await deleteExamSafely(id);
+  if (result.status === "not_found") {
+    return NextResponse.json({ error: "Sınav bulunamadı." }, { status: 404 });
+  }
+
+  return NextResponse.json({
+    success: true,
+    archived: result.status === "archived",
+    message: result.status === "archived" ? result.message : null,
+  });
 }

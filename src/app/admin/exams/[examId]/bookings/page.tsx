@@ -7,18 +7,12 @@ import { DashboardShell } from "@/src/components/dashboard/shell";
 import { AdminExamWorkspaceNav } from "@/src/components/exam/admin-exam-workspace-nav";
 import { cancelReviewBooking, completeReviewBooking, parseReviewBookingNotes, updateReviewBookingSchedule } from "@/src/lib/exam-review-bookings";
 import { formatCurrency, getAdminExamWorkspace } from "@/src/lib/exam-workspace";
+import { toIstanbulDateTimeLocalValue } from "@/src/lib/istanbul-time";
 import { prisma } from "@/src/lib/prisma";
 
 type PageProps = { params: Promise<{ examId: string }> };
 
-function toDateTimeLocalValue(value: Date | null) {
-  if (!value) {
-    return "";
-  }
-
-  const localValue = new Date(value.getTime() - value.getTimezoneOffset() * 60_000);
-  return localValue.toISOString().slice(0, 16);
-}
+const toDateTimeLocalValue = toIstanbulDateTimeLocalValue;
 
 export default async function AdminExamBookingsPage({ params }: PageProps) {
   const session = await getServerSession(authOptions);

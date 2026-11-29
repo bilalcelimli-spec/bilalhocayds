@@ -13,7 +13,9 @@ export default async function PaymentSuccessPage({ searchParams }: PageProps) {
         </div>
         <h1 className="mt-4 text-4xl font-black text-slate-950">Satış süreci başarıyla alındı</h1>
         <p className="mt-4 text-lg leading-8 text-slate-600">
-          Ödeme ve abonelik akışın sisteme işlendi. Erişim ve satış takibi kısa süre içinde güncellenecektir.
+          Ödemen PayTR tarafından onaylandığında paketin otomatik olarak aktifleşir. Henüz şifre belirlemediysen,
+          e-posta adresine gönderdiğimiz bağlantıdan şifreni belirleyerek giriş yapabilirsin. Giriş yaptıysan erişimin
+          birkaç dakika içinde güncellenecektir.
         </p>
         <div className="mt-8 rounded-2xl bg-slate-50 p-5 text-sm text-slate-600">
           <p>Sipariş referansı: {params?.merchant_oid ?? "-"}</p>

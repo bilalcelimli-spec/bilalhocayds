@@ -174,11 +174,15 @@ export default function AdminPlans({ initialPlans, initialExamOptions }: AdminPl
   async function handleDelete(id: string) {
     if (!window.confirm("Delete this plan?")) return;
     setPendingAction(id);
-    await fetch("/api/admin/plans", {
+    const response = await fetch("/api/admin/plans", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id }),
     });
+    const result = (await response.json().catch(() => null)) as { message?: string | null; error?: string } | null;
+    if (result?.message || result?.error) {
+      window.alert(result.message ?? result.error);
+    }
     await refreshPlans();
     setPendingAction(null);
   }

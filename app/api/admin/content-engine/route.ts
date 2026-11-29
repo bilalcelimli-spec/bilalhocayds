@@ -1,1 +1,1 @@
-export { GET, POST } from "@/src/app/api/admin/content-engine/route";
+export { GET, PATCH, POST } from "@/src/app/api/admin/content-engine/route";

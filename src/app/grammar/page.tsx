@@ -1,8 +1,9 @@
 import { GrammarPracticePanel } from "@/src/components/grammar/grammar-practice-panel";
 import { authOptions } from "@/src/auth";
-import { getOrCreateStudentDailyContent } from "@/src/lib/student-daily-content";
+import { canAccessDailyContentModule, getOrCreateStudentDailyContent } from "@/src/lib/student-daily-content";
 import { DailyContentModule } from "@prisma/client";
 import { getServerSession } from "next-auth";
+import { redirect } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, BookOpen, BrainCircuit, FlaskConical, GraduationCap, Lightbulb, RotateCcw, Target, TrendingUp } from "lucide-react";
 
@@ -10,7 +11,10 @@ export const dynamic = "force-dynamic";
 
 export default async function GrammarPage() {
 	const session = await getServerSession(authOptions);
-	if (!session?.user?.id) return null;
+	if (!session?.user?.id) redirect("/login?callbackUrl=/grammar");
+	if (!(await canAccessDailyContentModule(session.user.id, session.user.role, DailyContentModule.GRAMMAR))) {
+		redirect("/pricing");
+	}
 
 	const grammar = await getOrCreateStudentDailyContent(session.user.id, DailyContentModule.GRAMMAR);
 

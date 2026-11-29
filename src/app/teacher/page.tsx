@@ -13,6 +13,8 @@ import {
   Video,
 } from "lucide-react";
 import { format } from "date-fns";
+
+import { getOngoingLiveClassLowerBound, isLiveClassNotFinished } from "@/src/lib/istanbul-time";
 import { tr } from "date-fns/locale";
 
 import { authOptions } from "@/src/auth";
@@ -54,16 +56,20 @@ export default async function TeacherPage() {
     prisma.reading.count({ where: { isActive: true } }),
     prisma.grammarTopic.count({ where: { isActive: true } }),
     prisma.liveClass.count({ where: { scheduledAt: { gte: now } } }),
-    prisma.liveClass.findFirst({
-      where: { scheduledAt: { gte: now } },
-      orderBy: { scheduledAt: "asc" },
-      select: {
-        title: true,
-        scheduledAt: true,
-        durationMinutes: true,
-        meetingLink: true,
-      },
-    }),
+    // Devam eden ders de "sıradaki ders" olarak gösterilir (Katıl bağlantısı kaybolmasın).
+    prisma.liveClass
+      .findMany({
+        where: { scheduledAt: { gte: getOngoingLiveClassLowerBound(now) } },
+        orderBy: { scheduledAt: "asc" },
+        take: 20,
+        select: {
+          title: true,
+          scheduledAt: true,
+          durationMinutes: true,
+          meetingLink: true,
+        },
+      })
+      .then((items) => items.find((item) => isLiveClassNotFinished(item, now)) ?? null),
     prisma.reading.findMany({
       where: { isActive: true },
       orderBy: { createdAt: "desc" },

@@ -3,7 +3,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { formatDurationLabel } from "@/src/lib/exam-workspace";
+import { formatDurationLabel } from "@/src/lib/exam-format";
 
 type LiveExamShellProps = {
   attemptId: string;

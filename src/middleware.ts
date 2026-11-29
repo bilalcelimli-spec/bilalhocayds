@@ -3,7 +3,6 @@ import { NextRequest, NextResponse } from "next/server";
 
 const protectedRoutes = ["/dashboard", "/teacher", "/vocabulary", "/reading", "/grammar"];
 const adminRoutes = ["/admin"];
-const authRoutes = ["/login", "/register"];
 const studentAllowedWithoutSubscription = ["/pricing", "/payment/success", "/payment/failure", "/login", "/dashboard", "/dashboard/live-recordings", "/exam"];
 
 export async function middleware(req: NextRequest) {
@@ -13,7 +12,6 @@ export async function middleware(req: NextRequest) {
 
   const isProtected = protectedRoutes.some((route) => pathname.startsWith(route));
   const isAdmin = adminRoutes.some((route) => pathname.startsWith(route));
-  const isAuth = authRoutes.some((route) => pathname.startsWith(route));
 
   if ((isProtected || isAdmin) && !token) {
     const loginUrl = new URL("/login", req.url);
@@ -46,16 +44,14 @@ export async function middleware(req: NextRequest) {
 
   }
 
-  if (isStudent && !hasStudentPlatformAccess && (isProtected || isAuth) && !isAllowedWithoutSubscription) {
+  if (isStudent && !hasStudentPlatformAccess && isProtected && !isAllowedWithoutSubscription) {
     return NextResponse.redirect(new URL("/pricing", req.url));
   }
 
-  if (isAuth && token) {
-    if (isStudent && !hasStudentPlatformAccess) {
-      return NextResponse.redirect(new URL("/pricing", req.url));
-    }
-    return NextResponse.redirect(new URL("/dashboard", req.url));
-  }
+  // Giriş yapmış kullanıcıyı /login ve /register'dan uzaklaştırma işi sayfaların
+  // kendisinde, veritabanıyla doğrulanmış oturumla yapılır. Middleware token'ın
+  // iptal edildiğini (şifre değişikliği, silinmiş hesap) bilemez; burada yönlendirmek
+  // /login ↔ /dashboard arasında sonsuz döngüye yol açardı.
 
   return NextResponse.next();
 }

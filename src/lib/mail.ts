@@ -344,3 +344,82 @@ export async function sendPasswordResetEmail({
     html,
   });
 }
+
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export async function sendAccountSetupEmail({
+  to,
+  fullName,
+  planName,
+  setupUrl,
+  validHours,
+}: {
+  to: string;
+  fullName: string;
+  planName: string;
+  setupUrl: string;
+  validHours: number;
+}) {
+  const transporter = createTransporter();
+  if (!transporter) {
+    console.warn("[mail] SMTP env vars not configured, skipping account setup email.");
+    return;
+  }
+
+  const from = process.env.SMTP_FROM ?? process.env.SMTP_USER ?? "noreply@bilalhocayds.com";
+  const safeName = escapeHtml(fullName);
+  const safePlan = escapeHtml(planName);
+
+  const html = `
+<!DOCTYPE html>
+<html lang="tr">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#09090b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
+  <div style="max-width:560px;margin:0 auto;padding:32px 16px;">
+    <div style="text-align:center;margin-bottom:32px;">
+      <p style="font-size:13px;font-weight:700;letter-spacing:.15em;color:#fbbf24;text-transform:uppercase;margin:0;">Bilal Hoca YDS/YDT</p>
+    </div>
+    <div style="background:#18181b;border:1px solid #27272a;border-radius:20px;padding:32px;">
+      <div style="display:inline-block;background:#14532d;border:1px solid #166534;border-radius:999px;padding:4px 14px;font-size:12px;font-weight:600;color:#86efac;margin-bottom:20px;">
+        ✓ Ödemen Onaylandı
+      </div>
+      <h1 style="margin:0 0 8px;font-size:22px;font-weight:800;color:#fff;">Hoş geldin, ${safeName}!</h1>
+      <p style="margin:0 0 24px;font-size:15px;color:#a1a1aa;line-height:1.6;">
+        <strong style="color:#fde68a;">${safePlan}</strong> paketin aktif edildi. Hesabını kullanmaya başlamak için aşağıdaki butondan şifreni belirle.
+      </p>
+
+      <a href="${setupUrl}" style="display:block;text-align:center;background:#f1d56d;color:#18181b;font-size:15px;font-weight:800;padding:14px 24px;border-radius:12px;text-decoration:none;margin-bottom:20px;">
+        Şifremi Belirle
+      </a>
+
+      <p style="margin:0 0 16px;font-size:13px;color:#71717a;line-height:1.7;">
+        Bu bağlantı ${validHours} saat boyunca geçerlidir. Süresi dolarsa giriş sayfasındaki "Şifremi unuttum" adımıyla yeni bağlantı isteyebilirsin.
+      </p>
+
+      <div style="background:#27272a;border-radius:12px;padding:16px 20px;">
+        <p style="margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#fbbf24;">Buton çalışmazsa</p>
+        <a href="${setupUrl}" style="color:#fde68a;font-size:13px;word-break:break-all;">${setupUrl}</a>
+      </div>
+
+      <p style="font-size:12px;color:#52525b;line-height:1.6;margin:24px 0 0;">
+        Sorun yaşarsan <a href="mailto:${from}" style="color:#fbbf24;">${from}</a> adresine yazabilirsin.
+      </p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  await transporter.sendMail({
+    from: `"Bilal Hoca YDS" <${from}>`,
+    to,
+    subject: `Ödemen onaylandı — ${planName} hesabını tamamla`,
+    html,
+  });
+}

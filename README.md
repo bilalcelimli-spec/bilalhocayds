@@ -57,16 +57,18 @@ Detayli deployment notlari icin [docs/paytr-go-live-checklist.md](/Users/bilalce
 4. PayTR panelinde basarili odeme donus adresini `/payment/success` olarak, basarisiz odeme donus adresini `/payment/failure` olarak tanimla.
 5. PayTR callback adresini `/api/payment/paytr/callback` olarak tanimla.
 6. Sunucunun `APP_URL` adresinden PayTR callback endpointine erisebildigini dogrula.
-7. Test odemesinde `merchant_oid` degeriyle baslayan siparis referansinin callback sonrasi abonelik durumunu `ACTIVE` yaptigini kontrol et.
-8. Basarisiz odemede callback sonrasi abonelik durumunun `PAST_DUE` oldugunu kontrol et.
+7. Test odemesinde `subo...` ile baslayan siparis referansinin (`SubscriptionOrder`) callback sonrasi `PAID` oldugunu ve aboneligin `ACTIVE` olarak acildigini kontrol et.
+8. Basarisiz odemede siparisin `FAILED` oldugunu ve mevcut aboneliklere dokunulmadigini kontrol et.
+9. Render saglik kontrolu `/api/health` uzerinden calisir.
 
 ## Plan ve Satis Akisi
 
 1. Admin panelinden paketler olusturulur veya guncellenir.
 2. Pricing ekraninda kullanici ilgili planin detay sayfasina gider.
-3. Satis formu `/api/payment/paytr` uzerinden server-side fiyat dogrulamasi ile odeme baslatir.
-4. Lead, abonelik ve muhasebe baglantilari ayni akista olusur.
-5. Callback sonrasi abonelik durumu guncellenir.
+3. Satis formu `/api/payment/paytr` uzerinden server-side fiyat dogrulamasi ile odeme baslatir. Bu adimda yalnizca bekleyen bir `SubscriptionOrder` olusur; kullanici hesabina ve aboneliklere dokunulmaz.
+4. Misafir satin almada e-posta sifreli bir hesaba aitse once giris yapilmasi istenir.
+5. Abonelik yalnizca PayTR'in basarili callback'i ile acilir veya uzatilir (idempotent, tutar kontrollu).
+6. Sifresi olmayan alicilara e-postayla tek kullanimlik "sifre belirle" baglantisi gonderilir (`/reset-password`). Sifre baska hicbir yoldan belirlenemez.
 
 ## App Mimarisi
 
@@ -74,7 +76,8 @@ Detayli deployment notlari icin [docs/paytr-go-live-checklist.md](/Users/bilalce
 - Root `app` klasoru yalnizca Next.js route giris noktalarini barindirir ve mumkun olan yerlerde `src/app` altindaki kanonik dosyalara re-export yapar.
 - Kanonik API route kaynaklari `src/app/api` altindadir.
 - Root `app/api` klasoru yalnizca route delegasyon katmanidir.
-- Serbest kayit akisi `/api/register`, satin alma sonrasi hesap tamamlama akisi ise `/api/auth/register` uzerindedir.
+- Serbest kayit akisi `/api/register` uzerindedir. Satin alma sonrasi hesap tamamlama, e-postaya gonderilen tek kullanimlik baglantiyla yapilir; `/api/auth/register` yalnizca bu baglantiyi yeniden gonderir.
+- `src/app` altina yeni bir sayfa veya route eklendiginde root `app/` altina da re-export dosyasi eklenmelidir; aksi halde route canlida 404 verir.
 
 ## Tip Kontrolu
 

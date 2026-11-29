@@ -5,6 +5,7 @@ import { z } from "zod";
 import { paytrCheckout, type PaytrCheckoutResult } from "@/lib/payment/paytr-checkout";
 import { authOptions } from "@/src/auth";
 import { prisma } from "@/src/lib/prisma";
+import { createSubscriptionOrderReferenceId, failSubscriptionOrder } from "@/src/lib/subscription-orders";
 
 const requestSchema = z.object({
   planId: z.string().optional(),
@@ -16,14 +17,6 @@ const requestSchema = z.object({
 });
 
 const rateLimitStore = new Map<string, number[]>();
-
-function createLeadReferenceId() {
-  return `lead${Date.now()}`;
-}
-
-function createSubscriptionReferenceId(subscriptionId: string) {
-  return `sub${subscriptionId}`;
-}
 
 function getClientKey(request: Request) {
   const forwarded = request.headers.get("x-forwarded-for");
@@ -121,128 +114,43 @@ export async function POST(request: Request) {
       .catch(() => null);
 
     const session = await getServerSession(authOptions);
+    const normalizedEmail = email.toLowerCase();
 
-    let referenceId = createLeadReferenceId();
-    if (session?.user?.id) {
-      const now = new Date();
-      const endDate = new Date(now);
-      endDate.setDate(now.getDate() + (billingCycle === "YEARLY" ? 365 : 30));
+    // Ödeme başlatılırken aboneliğe ve kullanıcı hesabına dokunulmaz. Yalnızca
+    // bekleyen bir sipariş oluşturulur; abonelik PayTR'ın başarılı callback'iyle açılır.
+    let orderUserId: string | null = session?.user?.id ?? null;
 
-      const existing = await prisma.subscription.findFirst({
-        where: {
-          userId: session.user.id,
-          status: { in: ["ACTIVE", "TRIALING", "PAST_DUE"] },
-        },
-        orderBy: { createdAt: "desc" },
-        select: { id: true },
-      });
-
-      if (existing) {
-        const updated = await prisma.subscription.update({
-          where: { id: existing.id },
-          data: {
-            planId: plan.id,
-            billingCycle,
-            status: "TRIALING",
-            startDate: now,
-            endDate,
-            autoRenew: true,
-          },
-          select: { id: true },
-        });
-        referenceId = createSubscriptionReferenceId(updated.id);
-      } else {
-        const created = await prisma.subscription.create({
-          data: {
-            userId: session.user.id,
-            planId: plan.id,
-            billingCycle,
-            status: "TRIALING",
-            startDate: now,
-            endDate,
-            autoRenew: true,
-          },
-          select: { id: true },
-        });
-        referenceId = createSubscriptionReferenceId(created.id);
-      }
-    } else {
-      const now = new Date();
-      const endDate = new Date(now);
-      endDate.setDate(now.getDate() + (billingCycle === "YEARLY" ? 365 : 30));
-
-      const normalizedEmail = email.toLowerCase();
+    if (!orderUserId) {
       const existingUser = await prisma.user.findUnique({
         where: { email: normalizedEmail },
-        select: { id: true, name: true },
+        select: { id: true, password: true },
       });
 
-      const guestUser = existingUser
-        ? await prisma.user.update({
-            where: { id: existingUser.id },
-            data: {
-              ...(existingUser.name ? {} : { name: fullName.trim() }),
-              role: "STUDENT",
-              studentProfile: {
-                upsert: {
-                  update: {},
-                  create: {},
-                },
-              },
-            },
-            select: { id: true },
-          })
-        : await prisma.user.create({
-            data: {
-              name: fullName.trim(),
-              email: normalizedEmail,
-              role: "STUDENT",
-              studentProfile: {
-                create: {},
-              },
-            },
-            select: { id: true },
-          });
-
-      const existing = await prisma.subscription.findFirst({
-        where: {
-          userId: guestUser.id,
-          status: { in: ["ACTIVE", "TRIALING", "PAST_DUE", "CANCELLED", "EXPIRED"] },
-        },
-        orderBy: { createdAt: "desc" },
-        select: { id: true },
-      });
-
-      if (existing) {
-        const updated = await prisma.subscription.update({
-          where: { id: existing.id },
-          data: {
-            planId: plan.id,
-            billingCycle,
-            status: "TRIALING",
-            startDate: now,
-            endDate,
-            autoRenew: true,
-          },
-          select: { id: true },
-        });
-        referenceId = createSubscriptionReferenceId(updated.id);
-      } else {
-        const created = await prisma.subscription.create({
-          data: {
-            userId: guestUser.id,
-            planId: plan.id,
-            billingCycle,
-            status: "TRIALING",
-            startDate: now,
-            endDate,
-            autoRenew: true,
-          },
-          select: { id: true },
-        });
-        referenceId = createSubscriptionReferenceId(created.id);
+      if (existingUser?.password) {
+        return NextResponse.json(
+          { error: "Bu e-posta adresiyle kayıtlı bir hesap var. Satın almak için lütfen önce giriş yapın." },
+          { status: 409 },
+        );
       }
+
+      orderUserId = existingUser?.id ?? null;
     }
+
+    const referenceId = createSubscriptionOrderReferenceId();
+
+    await prisma.subscriptionOrder.create({
+      data: {
+        referenceId,
+        userId: orderUserId,
+        planId: plan.id,
+        planName: plan.name,
+        billingCycle,
+        amount,
+        email: session?.user?.email?.toLowerCase() ?? normalizedEmail,
+        fullName: fullName.trim(),
+        phone: normalizedPhone,
+      },
+    });
 
     const forwarded = request.headers.get("x-forwarded-for");
     const userIp = forwarded?.split(",")[0]?.trim() ?? "127.0.0.1";
@@ -257,12 +165,16 @@ export async function POST(request: Request) {
         phone: normalizedPhone,
         userName: fullName.trim(),
         userIp,
-        userId: session?.user?.id ?? email.toLowerCase(),
+        userId: orderUserId ?? normalizedEmail,
         referenceId,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "PayTR odeme baslatilamadi.";
-      return NextResponse.json({ error: message }, { status: 502 });
+      console.error("[api/payment/paytr] PayTR checkout failed", error);
+      await failSubscriptionOrder(
+        referenceId,
+        error instanceof Error ? error.message : "PayTR odeme baslatilamadi.",
+      ).catch(() => null);
+      return NextResponse.json({ error: "PayTR odeme baslatilamadi. Lutfen tekrar deneyin." }, { status: 502 });
     }
 
     return NextResponse.json({
@@ -275,7 +187,7 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("[api/payment/paytr] Unexpected error", error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Satış işlemi başlatılamadı." },
+      { error: "Satış işlemi başlatılamadı." },
       { status: 500 },
     );
   }

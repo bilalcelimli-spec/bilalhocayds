@@ -2,23 +2,8 @@ import { AttemptStatus } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
 
-export function formatCurrency(amount: number | null | undefined, currency = "TRY") {
-  if (amount === null || amount === undefined || !Number.isFinite(amount) || amount <= 0) {
-    return "Kapali";
-  }
-
-  return new Intl.NumberFormat("tr-TR", {
-    style: "currency",
-    currency,
-    maximumFractionDigits: 0,
-  }).format(amount);
-}
-
-export function formatDurationLabel(totalSeconds: number) {
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-}
+// Saf biçimlendirme yardımcıları istemci bileşenlerinin de kullanabilmesi için ayrı modülde.
+export { formatCurrency, formatDurationLabel } from "@/src/lib/exam-format";
 
 export async function getStudentExamWorkspace(slug: string, userId: string) {
   const exam = await prisma.examModule.findFirst({
@@ -54,7 +39,8 @@ export async function getStudentExamWorkspace(slug: string, userId: string) {
     prisma.examVersion.findFirst({
       where: {
         examModuleId: exam.id,
-        ...(exam.activeVersionId ? { id: exam.activeVersionId } : {}),
+        // Öğrenciler yalnızca yayındaki sürümü görür (taslak PDF sürümleri veya adaptive oturum sürümleri değil).
+        ...(exam.activeVersionId ? { id: exam.activeVersionId } : { isActive: true }),
       },
       orderBy: { versionNumber: "desc" },
       include: {
@@ -158,7 +144,8 @@ export async function getAdminExamWorkspace(examId: string) {
   const activeVersion = await prisma.examVersion.findFirst({
     where: {
       examModuleId: exam.id,
-      ...(exam.activeVersionId ? { id: exam.activeVersionId } : {}),
+      // Admin en son içe aktarılan (taslak olabilir) sürümü düzenler; adaptive oturum sürümleri hariç.
+      NOT: { label: { startsWith: "Adaptive session" } },
     },
     orderBy: { versionNumber: "desc" },
     include: {
@@ -315,9 +302,17 @@ export async function getAdminExamWorkspace(examId: string) {
     return summary;
   }, {});
 
+  // Düzenlenen sürüm yayındaki sürüm mü, yoksa yayına alınmayı bekleyen taslak mı?
+  const isEditingLiveVersion = Boolean(activeVersion && activeVersion.id === exam.activeVersionId);
+  const missingAnswerCount = (activeVersion?.questions ?? []).filter(
+    (question) => !/^[A-E]$/.test(question.correctAnswer.trim().toUpperCase()),
+  ).length;
+
   return {
     exam,
     activeVersion,
+    isEditingLiveVersion,
+    missingAnswerCount,
     submittedAttemptCount,
     inProgressAttemptCount,
     averageNet: averageMetrics._avg.netScore ?? 0,
