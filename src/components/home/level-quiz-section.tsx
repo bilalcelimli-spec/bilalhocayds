@@ -40,12 +40,12 @@ const questions: Question[] = [
   },
   {
     q: "The company decided to ---- its losses and close the struggling overseas branch rather than continue investing in it.",
-    options: ["cut", "abandon", "write off", "avoid"],
-    correct: "C",
+    options: ["cut", "abandon", "make up", "avoid"],
+    correct: "A",
   },
   {
     q: "The novel's complex plot kept readers ---- until the very last page, where all the mysteries were finally revealed.",
-    options: ["confused", "engaged", "offended", "satisfied"],
+    options: ["bored", "engaged", "offended", "reluctant"],
     correct: "B",
   },
   {
@@ -106,7 +106,7 @@ const questions: Question[] = [
   },
   {
     q: "---- she had studied harder, she would have passed the exam with a much higher score.",
-    options: ["If", "Unless", "Had", "Should"],
+    options: ["Were", "Unless", "Had", "Should"],
     correct: "C",
   },
   {
@@ -116,7 +116,7 @@ const questions: Question[] = [
   },
   {
     q: "It was not until the investigation ---- that the true extent of the financial fraud became clear to the public.",
-    options: ["completed", "was completed", "had been completed", "would be completed"],
+    options: ["completed", "was completed", "has been completed", "would be completed"],
     correct: "B",
   },
   {
@@ -141,7 +141,7 @@ const questions: Question[] = [
   },
   {
     q: "---- the weather being terrible, the outdoor concert was cancelled at the very last minute by the organisers.",
-    options: ["Despite", "Due to", "Because of", "In spite"],
+    options: ["Despite", "Due to", "Although", "In spite"],
     correct: "B",
   },
   {
@@ -161,7 +161,7 @@ const questions: Question[] = [
   },
   {
     q: "Neither the manager nor his assistants ---- aware of the changes that had been made to the weekly schedule.",
-    options: ["was", "were", "are", "had been"],
+    options: ["was", "were", "is", "has been"],
     correct: "B",
   },
   {

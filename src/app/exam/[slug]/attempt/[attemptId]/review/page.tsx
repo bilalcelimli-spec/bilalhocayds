@@ -33,6 +33,9 @@ export default async function MockExamReviewPage({ params }: PageProps) {
               <p className="text-xs uppercase tracking-[0.18em] text-cyan-300">AI Explanation</p>
               <p className="mt-3 text-sm font-semibold text-white">{explanation?.shortReason ?? `Doğru cevap: ${question.correctAnswer}`}</p>
               <p className="mt-2 text-sm leading-7 text-zinc-200">{explanation?.detailed ?? question.explanation ?? "Bu soru için henüz kayıtlı bir açıklama yok."}</p>
+              {explanation?.studentFeedback ? (
+                <p className="mt-2 text-sm leading-7 text-amber-100">{explanation.studentFeedback}</p>
+              ) : null}
               <p className="mt-3 text-sm text-cyan-100">Exam tip: {explanation?.examTip ?? "Şık seçmeden önce bağlam, anahtar bağlaçlar ve soru kökünü birlikte oku."}</p>
             </div>
           </div>
