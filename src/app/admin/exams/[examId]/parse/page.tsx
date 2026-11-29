@@ -9,8 +9,10 @@ import { DashboardShell } from "@/src/components/dashboard/shell";
 import { AdminExamWorkspaceNav } from "@/src/components/exam/admin-exam-workspace-nav";
 import { getAdminExamWorkspace } from "@/src/lib/exam-workspace";
 import { ingestExamPdf } from "@/src/lib/exam-pdf-ingest";
+import { publishExamVersion } from "@/src/lib/exam-version-publish";
+import { AdminNotice, buildAdminNoticeUrl } from "@/src/components/admin/admin-notice";
 
-type PageProps = { params: Promise<{ examId: string }> };
+type PageProps = { params: Promise<{ examId: string }>; searchParams?: Promise<{ notice?: string }> };
 
 type ParseSnapshot = {
   excerpt?: string;
@@ -27,7 +29,8 @@ type ParseSnapshot = {
   extractionDiagnostics?: string[];
 };
 
-export default async function AdminExamParsePage({ params }: PageProps) {
+export default async function AdminExamParsePage({ params, searchParams }: PageProps) {
+  const notice = (searchParams ? await searchParams : undefined)?.notice ?? null;
   const session = await getServerSession(authOptions);
   if (!session || session.user.role !== "ADMIN") redirect("/dashboard");
   const adminUserId = session.user.id;
@@ -37,6 +40,11 @@ export default async function AdminExamParsePage({ params }: PageProps) {
 
   async function ingestPdfAction(formData: FormData) {
     "use server";
+
+    const actionSession = await getServerSession(authOptions);
+    if (!actionSession || actionSession.user.role !== "ADMIN") {
+      throw new Error("Unauthorized");
+    }
 
     const pdfFile = formData.get("pdfFile");
     if (!(pdfFile instanceof File)) {
@@ -56,19 +64,75 @@ export default async function AdminExamParsePage({ params }: PageProps) {
     redirect(`/admin/exams/${examId}/parse`);
   }
 
+  async function publishVersionAction(formData: FormData) {
+    "use server";
+
+    const actionSession = await getServerSession(authOptions);
+    if (!actionSession || actionSession.user.role !== "ADMIN") {
+      throw new Error("Unauthorized");
+    }
+
+    const versionId = String(formData.get("versionId") ?? "");
+    const result = await publishExamVersion(examId, versionId);
+
+    revalidatePath(`/admin/exams/${examId}`);
+    revalidatePath(`/admin/exams/${examId}/parse`);
+    revalidatePath(`/admin/exams/${examId}/questions`);
+    revalidatePath("/exam");
+
+    redirect(
+      buildAdminNoticeUrl(
+        `/admin/exams/${examId}/parse`,
+        result.ok ? `Sürüm yayına alındı (${result.questionCount} soru). Öğrenciler artık bu sürümü çözecek.` : result.message,
+      ),
+    );
+  }
+
   const latestParseSnapshot = (workspace.activeVersion?.parsedSnapshotJson ?? workspace.activeVersion?.parseJobs[0]?.rawOutputJson) as ParseSnapshot | null;
 
   return (
     <DashboardShell navItems={[{ label: "Admin Dashboard", href: "/admin" }, { label: "Sınav Yönetimi", href: "/admin/exams" }]} roleLabel="Admin Paneli" title="PDF Parse Workspace" subtitle="Upload, OCR fallback ve parse queue ekranı" userName={session.user.name ?? undefined} userRole={session.user.role}>
       <div className="space-y-6">
         <AdminExamWorkspaceNav examId={examId} activeKey="parse" />
+        <AdminNotice message={notice} />
+        {workspace.activeVersion ? (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-4 rounded-3xl border p-5 ${workspace.isEditingLiveVersion ? "border-emerald-500/25 bg-emerald-500/10" : "border-amber-500/30 bg-amber-500/10"}`}
+          >
+            <div className="space-y-1 text-sm">
+              <p className="font-semibold text-white">
+                {workspace.activeVersion.label ?? `Sürüm ${workspace.activeVersion.versionNumber}`} ·{" "}
+                {workspace.isEditingLiveVersion ? "Yayında" : "Taslak — öğrenciler henüz görmüyor"}
+              </p>
+              <p className="text-zinc-300">
+                {workspace.activeVersion.questions.length} soru · {workspace.missingAnswerCount} soruda doğru cevap eksik ·{" "}
+                {workspace.activeVersion.questions.filter((question) => !question.isVerified).length} doğrulanmamış soru
+              </p>
+            </div>
+            {!workspace.isEditingLiveVersion ? (
+              <form action={publishVersionAction} className="flex items-center gap-3">
+                <input type="hidden" name="versionId" value={workspace.activeVersion.id} />
+                <span className="max-w-xs text-xs text-zinc-300">
+                  Soruları ve cevap anahtarını kontrol ettikten sonra yayına al. Tüm sorular doğrulanmış sayılır.
+                </span>
+                <button
+                  type="submit"
+                  disabled={workspace.missingAnswerCount > 0}
+                  className="rounded-2xl bg-white px-4 py-2 text-sm font-semibold text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Yayına al
+                </button>
+              </form>
+            ) : null}
+          </div>
+        ) : null}
         <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
           <div className="rounded-3xl border border-white/10 bg-white/5 p-6">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-lg font-bold text-white">AI PDF Ingest</h2>
                 <p className="mt-2 text-sm leading-7 text-zinc-300">
-                  PDF yukle, sistem metni otomatik cikarsin, gerekirse macOS OCR fallback kullansin ve yeni version altinda section ile question taslagi olustursun.
+                  PDF yukle, sistem metni otomatik cikarsin ve yeni bir taslak sürüm altinda section ile question taslagi olustursun. Taslak, sen &quot;Yayına al&quot; diyene kadar öğrencilere açılmaz.
                 </p>
               </div>
               <div className="rounded-2xl border border-emerald-400/20 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-200">
@@ -86,7 +150,7 @@ export default async function AdminExamParsePage({ params }: PageProps) {
                 <input type="file" name="pdfFile" accept="application/pdf,.pdf" required className="block text-xs text-zinc-400 file:mr-3 file:rounded-xl file:border-0 file:bg-white file:px-3 file:py-2 file:font-semibold file:text-black hover:file:bg-zinc-200" />
               </label>
               <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-500">
-                <p>Tarama PDF’lerde native text extraction zayıfsa macOS Vision OCR fallback devreye girer. Sonuçlar yine de admin review ile doğrulanmalıdır.</p>
+                <p>Metin katmanı olmayan (taranmış) PDF&apos;ler sunucuda okunamaz; OCR yalnızca macOS geliştirme ortamında çalışır. Sonuçlar admin review ile doğrulanmalıdır.</p>
                 <button type="submit" className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-2 text-sm font-semibold text-black transition hover:bg-zinc-200">
                   <Sparkles size={14} />
                   PDF ingest başlat
@@ -233,7 +297,7 @@ export default async function AdminExamParsePage({ params }: PageProps) {
                   <span>· {asset.originalFileName ?? asset.storageKey}</span>
                   <span>· {asset.fileSizeBytes ? `${Math.round(asset.fileSizeBytes / 1024)} KB` : "-"}</span>
                 </div>
-                <a href={`/${asset.storageKey}`} target="_blank" rel="noreferrer" className="mt-2 inline-flex text-xs text-cyan-300 hover:text-cyan-200">
+                <a href={`/api/admin/exams/assets/${asset.id}`} target="_blank" rel="noreferrer" className="mt-2 inline-flex text-xs text-cyan-300 hover:text-cyan-200">
                   Kaynağı aç
                 </a>
               </div>

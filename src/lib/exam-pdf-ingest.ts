@@ -8,11 +8,14 @@ import { ParseJobStatus, QuestionStatus, type ExamSectionType, type Prisma } fro
 import { PDFParse } from "pdf-parse";
 
 import { prisma } from "@/lib/prisma";
+import { EXAM_UPLOAD_ROOT, EXAM_UPLOAD_STORAGE_PREFIX, resolveExamAssetPath } from "@/src/lib/exam-asset-storage";
 import { callAiChatCompletion, extractJsonTextFromContent } from "@/src/lib/ai-client";
 
 const execFileAsync = promisify(execFile);
 
 type ParsedQuestionDraft = {
+  /** PDF'teki soru numarası; cevap anahtarı bununla eşlenir (sıra ile değil). */
+  number?: number;
   prompt: string;
   choices: string[];
   answer?: string;
@@ -104,6 +107,11 @@ function looksLikeWeakPdfText(text: string) {
 }
 
 async function runSwiftPdfOcr(pdfPath: string) {
+  // macOS Vision OCR betiği yalnızca macOS'ta çalışır (Render/Linux'ta swift yok).
+  if (process.platform !== "darwin") {
+    return null;
+  }
+
   const scriptPath = join(process.cwd(), "scripts", "pdf_ocr.swift");
 
   try {
@@ -153,7 +161,11 @@ async function extractPdfTextWithFallback(buffer: Buffer, storedPdfPath: string)
     };
   }
 
-  diagnostics.push("OCR fallback did not improve the extraction result.");
+  diagnostics.push(
+    process.platform === "darwin"
+      ? "OCR fallback did not improve the extraction result."
+      : "OCR fallback is only available on macOS; native text extraction was used. Scanned PDFs need a text layer.",
+  );
 
   return {
     text: primaryText,
@@ -238,34 +250,106 @@ function cleanPassageText(text: string) {
   );
 }
 
+// Yalnızca satır başındaki başlıklar: yönergelerdeki "mark your answers" vb. eşleşmez.
+const ANSWER_KEY_HEADING_LINE_REGEX = /^(?:cevap[ \t]+anahtar[ıi]|yan[ıi]t[ \t]+anahtar[ıi]|answer[ \t]+key|cevaplar)[ \t]*:?/i;
+
+/**
+ * Cevap anahtarını çıkarır.
+ *
+ * Eskiden "<sayı> <harf>" deseni tüm metinde aranıyordu; "5. A study shows…" gibi
+ * soru metinleri de cevap sanılıyordu. Artık:
+ *  - "Cevap Anahtarı" / "Answer Key" başlığı varsa yalnızca son başlıktan sonrası,
+ *  - yoksa yalnızca en az 4 "numara-harf" çifti içeren yoğun satırlar
+ * okunur.
+ */
+const ANSWER_PAIR_REGEX = /(\d{1,3})[ \t]*[-.):]?[ \t]*([A-E])(?![A-Za-z])/g;
+
+/** Satır yalnızca "1-A 2) B, 3.C" gibi numara-cevap çiftlerinden oluşuyorsa çiftleri döner. */
+function parseAnswerPairLine(line: string) {
+  const pairs = Array.from(line.matchAll(ANSWER_PAIR_REGEX)).map((match) => [Number(match[1]), match[2]] as const);
+  const remainder = line.replace(ANSWER_PAIR_REGEX, "").replace(/[\s,;|/]+/g, "");
+  return pairs.length > 0 && remainder === "" ? pairs : null;
+}
+
+/**
+ * Cevap anahtarını çıkarır.
+ *
+ * Eskiden "<sayı> <harf>" deseni tüm metinde aranıyordu; "5. A study shows…" gibi
+ * soru metinleri de cevap sanılıyordu. Artık yalnızca tamamen numara-cevap
+ * çiftlerinden oluşan satırlar okunur:
+ *  - "Cevap Anahtarı" / "Answer Key" başlığından sonraki bu tür satırlar, ya da
+ *  - başlık yoksa en az 4 çift içeren satırlar.
+ */
 function extractAnswerKeyMap(text: string) {
   const answerMap = new Map<number, string>();
-
-  const pairRegex = /(\d{1,3})\s*[-.):]?\s*([A-E])\b/g;
-  for (const match of text.matchAll(pairRegex)) {
-    const questionNumber = Number(match[1]);
-    const answer = normalizeAnswerLetter(match[2]);
-    if (Number.isFinite(questionNumber) && answer) {
-      answerMap.set(questionNumber, answer);
-    }
-  }
-
-  const denseLineRegex = /(?:^|\n)\s*((?:\d{1,3}\s*[A-E][,;\s]*){4,})/g;
-  for (const lineMatch of text.matchAll(denseLineRegex)) {
-    const line = lineMatch[1] ?? "";
-    for (const pairMatch of line.matchAll(/(\d{1,3})\s*([A-E])/g)) {
-      const questionNumber = Number(pairMatch[1]);
-      const answer = normalizeAnswerLetter(pairMatch[2]);
-      if (Number.isFinite(questionNumber) && answer) {
+  const addPairs = (pairs: ReadonlyArray<readonly [number, string]>) => {
+    for (const [questionNumber, letter] of pairs) {
+      const answer = normalizeAnswerLetter(letter);
+      if (Number.isFinite(questionNumber) && answer && !answerMap.has(questionNumber)) {
         answerMap.set(questionNumber, answer);
       }
+    }
+  };
+
+  const lines = text.split(/\r?\n/);
+  const headingRegex = ANSWER_KEY_HEADING_LINE_REGEX;
+  let inKeySection = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const heading = line.match(headingRegex);
+
+    if (heading) {
+      inKeySection = true;
+      const rest = line.slice(heading[0].length).trim();
+      const pairs = rest ? parseAnswerPairLine(rest) : null;
+      if (pairs) addPairs(pairs);
+      continue;
+    }
+
+    if (!line) continue;
+
+    const pairs = parseAnswerPairLine(line);
+    if (inKeySection) {
+      if (pairs) {
+        addPairs(pairs);
+      } else {
+        inKeySection = false;
+      }
+      continue;
+    }
+
+    if (pairs && pairs.length >= 4) {
+      addPairs(pairs);
     }
   }
 
   return answerMap;
 }
 
-function buildQuestionBlocks(extractedText: string) {
+/** Cevap anahtarı satırlarını (başlık + numara-cevap satırları) metinden çıkarır; soru bloklarına karışmasın. */
+function stripAnswerKeySection(text: string) {
+  let inKeySection = false;
+
+  return text
+    .split(/\r?\n/)
+    .filter((rawLine) => {
+      const line = rawLine.trim();
+      if (ANSWER_KEY_HEADING_LINE_REGEX.test(line)) {
+        inKeySection = true;
+        return false;
+      }
+
+      const pairs = line ? parseAnswerPairLine(line) : null;
+      if (inKeySection && pairs) return false;
+      if (line) inKeySection = false;
+      return !(pairs && pairs.length >= 4);
+    })
+    .join("\n");
+}
+
+function buildQuestionBlocks(rawText: string) {
+  const extractedText = stripAnswerKeySection(rawText);
   const questionHeaderRegex = /^\s*(\d{1,3})[).]\s+/gm;
   const questionHeaders = Array.from(extractedText.matchAll(questionHeaderRegex));
   const blocks: ParsedQuestionBlock[] = [];
@@ -349,7 +433,10 @@ function normalizeQuestionDraft(value: unknown, fallbackConfidence: number): Par
     choices.push(choices[choices.length - 1] ?? "");
   }
 
+  const rawNumber = Number(record.number ?? record.questionNumber);
+
   return {
+    number: Number.isInteger(rawNumber) && rawNumber > 0 ? rawNumber : undefined,
     prompt,
     choices,
     answer: normalizeAnswerLetter(record.answer ?? record.correctAnswer),
@@ -383,12 +470,17 @@ function normalizeSectionDraft(value: unknown, fallbackConfidence: number): Pars
 }
 
 function applyAnswerKeyToSections(sections: ParsedSectionDraft[], answerKeyMap: Map<number, string>) {
+  // Soru numaraları biliniyorsa anahtar numaraya göre eşlenir. Sıraya göre eşleme
+  // yalnızca hiçbir soruda numara yoksa yapılır; bir soru atlandığında sonraki tüm
+  // cevapların kaymasını bu önler.
+  const allNumbered = sections.every((section) => section.questions.every((question) => typeof question.number === "number"));
   let questionIndex = 1;
 
   return sections.map((section) => ({
     ...section,
     questions: section.questions.map((question) => {
-      const answer = question.answer ?? answerKeyMap.get(questionIndex);
+      const keyNumber = allNumbered ? question.number! : questionIndex;
+      const answer = question.answer ?? answerKeyMap.get(keyNumber);
       questionIndex += 1;
 
       return {
@@ -495,7 +587,8 @@ function buildHeuristicDraft(extractedText: string, sectionHints: string[]): Par
     const inferredTitle = inferQuestionTypeText(`${sectionHints.join(" ")} ${questionBlock.prefixText} ${prompt}`);
     const sectionType = inferSectionType(inferredTitle);
     const sectionTitle = sectionTitleFromType(sectionType);
-    const answer = normalizeAnswerLetter(block.match(/(?:answer|correct answer|cevap)\s*[:\-]?\s*([A-E])/i)?.[1]);
+    // Satır içi "Cevap: B" / "Answer - C" (ayraç zorunlu; "CEVAP ANAHTARI" gibi başlıklar eşleşmez).
+    const answer = normalizeAnswerLetter(block.match(/(?:correct answer|answer|cevap)[ \t]*[:\-][ \t]*([A-E])(?![A-Za-z])/i)?.[1]);
     const passageText = extractPassageFromPrefix(questionBlock.prefixText, sectionType, prompt);
     const section = sections.get(sectionTitle) ?? {
       title: sectionTitle,
@@ -510,6 +603,7 @@ function buildHeuristicDraft(extractedText: string, sectionHints: string[]): Par
     }
 
     section.questions.push({
+      number: questionBlock.number,
       prompt,
       choices,
       answer,
@@ -627,9 +721,11 @@ export async function ingestExamPdf(input: { examId: string; file: File; uploade
   const buffer = Buffer.from(await file.arrayBuffer());
   const checksum = createHash("sha256").update(buffer).digest("hex");
   const safeFileName = sanitizeFileName(file.name);
-  const targetDir = join(process.cwd(), "public", "uploads", "exams", input.examId);
-  const storageKey = join("uploads", "exams", input.examId, `${Date.now()}-${safeFileName}`).replace(/\\/g, "/");
-  const storedPdfPath = join(process.cwd(), "public", storageKey);
+  // PDF (cevap anahtarı içerebilir) artık public/ altına yazılmaz; yalnızca admin
+  // indirme uç noktasından erişilebilir.
+  const targetDir = join(EXAM_UPLOAD_ROOT, input.examId);
+  const storageKey = join(EXAM_UPLOAD_STORAGE_PREFIX, input.examId, `${Date.now()}-${safeFileName}`).replace(/\\/g, "/");
+  const storedPdfPath = resolveExamAssetPath(storageKey);
 
   await mkdir(targetDir, { recursive: true });
   await writeFile(storedPdfPath, buffer);
@@ -695,7 +791,8 @@ export async function ingestExamPdf(input: { examId: string; file: File; uploade
         versionNumber: nextVersionNumber,
         label: `PDF import v${nextVersionNumber}`,
         parseJobStatus: ParseJobStatus.PROCESSING,
-        isActive: true,
+        // Yeni sürüm taslaktır; admin soruları inceleyip "Yayına al" diyene kadar öğrenciler eski sürümü görür.
+        isActive: false,
         createdById: input.uploadedById ?? null,
       },
       select: { id: true },
@@ -724,6 +821,7 @@ export async function ingestExamPdf(input: { examId: string; file: File; uploade
     });
 
     let globalQuestionNumber = 1;
+    const usedQuestionNumbers = new Set<number>();
 
     for (const [sectionIndex, section] of parsedDraft.sections.entries()) {
       const createdSection = await tx.examSection.create({
@@ -755,6 +853,10 @@ export async function ingestExamPdf(input: { examId: string; file: File; uploade
 
       for (const question of section.questions) {
         const optionValues = Array.from({ length: 5 }, (_, optionIndex) => normalizeChoiceText(question.choices[optionIndex] ?? "", optionIndex));
+        // PDF'teki numara korunur (tekrar ediyorsa sıra numarası kullanılır).
+        const questionNumber =
+          question.number && !usedQuestionNumbers.has(question.number) ? question.number : globalQuestionNumber;
+        usedQuestionNumbers.add(questionNumber);
 
         await tx.examQuestion.create({
           data: {
@@ -762,7 +864,7 @@ export async function ingestExamPdf(input: { examId: string; file: File; uploade
             examVersionId: version.id,
             sectionId: createdSection.id,
             passageGroupId: passageGroup?.id ?? null,
-            questionNumber: globalQuestionNumber,
+            questionNumber,
             displayOrder: globalQuestionNumber,
             sectionType: section.sectionType,
             questionText: question.prompt,
@@ -771,7 +873,9 @@ export async function ingestExamPdf(input: { examId: string; file: File; uploade
             optionC: optionValues[2],
             optionD: optionValues[3],
             optionE: optionValues[4],
-            correctAnswer: question.answer ?? "A",
+            // Anahtarda bulunamayan cevap "A" varsayılmaz; boş bırakılır ve sürüm admin
+            // tamamlayana kadar yayına alınamaz.
+            correctAnswer: question.answer ?? "",
             parseConfidence: question.confidence,
             status: QuestionStatus.DRAFT,
             isVerified: false,
@@ -820,8 +924,6 @@ export async function ingestExamPdf(input: { examId: string; file: File; uploade
       where: { id: input.examId },
       data: {
         pdfOriginalAssetId: asset.id,
-        activeVersionId: version.id,
-        publicationStatus: exam.isPublished ? "PUBLISHED" : "READY",
       },
     });
 
@@ -829,7 +931,7 @@ export async function ingestExamPdf(input: { examId: string; file: File; uploade
       versionId: version.id,
       assetId: asset.id,
     };
-  });
+  }, { timeout: 120_000, maxWait: 10_000 });
 
   return {
     versionId: persisted.versionId,
@@ -838,3 +940,6 @@ export async function ingestExamPdf(input: { examId: string; file: File; uploade
     snapshot: snapshotPayload,
   };
 }
+
+// Birim testleri için iç fonksiyonlar.
+export const __pdfIngestTesting = { extractAnswerKeyMap, applyAnswerKeyToSections, buildHeuristicDraft };

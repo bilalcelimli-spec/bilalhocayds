@@ -44,6 +44,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Sinav bulunamadi." }, { status: 404 });
     }
 
+    if (error instanceof Error && error.message === "EXAM_VERSION_NOT_READY") {
+      return NextResponse.json({ error: "Sinavin cevap anahtari henuz tamamlanmadi." }, { status: 409 });
+    }
     if (error instanceof Error && error.message === "EXAM_VERSION_EMPTY") {
       return NextResponse.json({ error: "Sinav icerigi hazir degil." }, { status: 409 });
     }

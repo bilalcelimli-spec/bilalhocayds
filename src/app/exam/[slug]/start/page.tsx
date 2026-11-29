@@ -6,12 +6,13 @@ import { DashboardShell } from "@/src/components/dashboard/shell";
 import { startExamAttempt } from "@/src/lib/exam-attempts";
 import { getStudentExamWorkspace } from "@/src/lib/exam-workspace";
 
-type PageProps = { params: Promise<{ slug: string }> };
+type PageProps = { params: Promise<{ slug: string }>; searchParams?: Promise<{ hazir?: string }> };
 
-export default async function MockExamStartPage({ params }: PageProps) {
+export default async function MockExamStartPage({ params, searchParams }: PageProps) {
   const session = await getServerSession(authOptions);
   if (!session) redirect("/login");
   const { slug } = await params;
+  const notReady = (searchParams ? await searchParams : undefined)?.hazir === "0";
   const workspace = await getStudentExamWorkspace(slug, session.user.id);
   if (!workspace) notFound();
 
@@ -33,8 +34,17 @@ export default async function MockExamStartPage({ params }: PageProps) {
       redirect("/login");
     }
 
-    const attempt = await startExamAttempt(actionSession.user.id, { slug });
-    redirect(`/exam/${slug}/attempt/${attempt.id}`);
+    let attemptId: string;
+    try {
+      attemptId = (await startExamAttempt(actionSession.user.id, { slug })).id;
+    } catch (error) {
+      // Cevap anahtarı eksik sınav başlatılamaz; öğrenciye açıklama gösterilir.
+      if (error instanceof Error && error.message === "EXAM_VERSION_NOT_READY") {
+        redirect(`/exam/${slug}/start?hazir=0`);
+      }
+      throw error;
+    }
+    redirect(`/exam/${slug}/attempt/${attemptId}`);
   }
 
   async function startAdaptiveAction() {
@@ -69,6 +79,11 @@ export default async function MockExamStartPage({ params }: PageProps) {
           <li>Süre dolduğunda sınav otomatik gönderilir.</li>
           <li>Submission sonrası AI explanation ve live review seçenekleri açılır.</li>
         </ul>
+        {notReady ? (
+          <p className="mt-5 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+            Bu sınav şu anda hazırlanıyor (cevap anahtarı tamamlanmadı). Lütfen daha sonra tekrar dene.
+          </p>
+        ) : null}
         <form action={startAction} className="mt-6">
           <button type="submit" className="inline-flex rounded-2xl bg-white px-4 py-3 text-sm font-semibold text-black transition hover:bg-zinc-200">Gerçek attempt başlat</button>
         </form>

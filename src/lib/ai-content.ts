@@ -1,4 +1,5 @@
 import { callAiChatCompletion } from "@/src/lib/ai-client";
+import { VOCABULARY_LEXICON, getLexiconEntry, type LexiconEntry, type PartOfSpeech } from "@/src/lib/vocabulary-lexicon";
 
 type ExamType = "YDS" | "YDT" | "IELTS Academic" | "IELTS General";
 type StudentLevel = "A2" | "B1" | "B2" | "C1";
@@ -1113,77 +1114,161 @@ function createVocabularyExamples(word: string, trMeaning: string) {
 }
 
 function createVocabularyItemFallback(item: VocabularySeed): VocabularyItem {
-  const lower = item.word.toLowerCase();
+  const entry = getLexiconEntry(item.word);
 
   return {
     ...item,
-    englishDefinition: `${item.word} is used in academic or exam-oriented English to express a precise idea in context.`,
-    synonym: lower === "mitigate" ? "alleviate" : lower === "coherent" ? "logical" : lower === "prevalent" ? "widespread" : `formal equivalent of ${item.word}`,
-    antonym: lower === "mitigate" ? "intensify" : lower === "coherent" ? "inconsistent" : lower === "prevalent" ? "rare" : null,
-    collocation: lower === "mitigate" ? "mitigate the risk" : lower === "coherent" ? "coherent argument" : lower === "prevalent" ? "prevalent view" : `${item.word} approach`,
-    wordFamily: [item.word, `${item.word}ly`, `${item.word}ness`].filter((value, index, array) => array.indexOf(value) === index),
+    englishDefinition: entry?.definition ?? `${item.word}: see the Turkish meaning (${item.trMeaning}).`,
+    synonym: entry?.synonym ?? item.trMeaning,
+    antonym: entry?.antonym ?? null,
+    collocation: entry?.collocation ?? item.word,
+    // Yalnızca gerçek türevler (eskiden "allocately", "plausibleness" gibi uydurma biçimler üretiliyordu).
+    wordFamily: [item.word, ...(entry?.family.map((member) => member.form) ?? [])],
     examNote: `${item.word} kelimesi ${DEFAULT_AI_PROFILE.examType} reading sorularinda baglamdan anlam ve paraphrase odakli kullanima uygundur.`,
     commonMistake: `${item.word} kelimesini yalnizca sozluk anlami ile degil, cumledeki goreviyle birlikte yorumla.`,
     examples: createVocabularyExamples(item.word, item.trMeaning),
   };
 }
 
-function createVocabularyActivities(items: VocabularyItem[]): VocabularyActivity[] {
-  const [first, second, third, fourth, fifth] = items;
-  if (!first || !second || !third || !fourth || !fifth) return [];
+/** Tohumlu (deterministik) rastgele sayı üreteci (mulberry32). */
+function createSeededRandom(seedText: string) {
+  // FNV-1a ile tohum, ardından birkaç ısınma adımı (benzer tohumlar benzer sonuç vermesin).
+  let state = 0x811c9dc5;
+  for (const char of seedText) state = Math.imul(state ^ char.charCodeAt(0), 0x01000193);
+  const next = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let value = Math.imul(state ^ (state >>> 15), 1 | state);
+    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+  next();
+  next();
+  return next;
+}
 
-  return [
-    {
+/** Deterministik karıştırma: doğru cevabın yeri günden güne değişir, sayfa yenilenince sabit kalır. */
+function shuffleOptions<T>(options: T[], seedText: string) {
+  const random = createSeededRandom(seedText);
+  const copy = [...new Set(options)];
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(random() * (index + 1));
+    [copy[index], copy[swapIndex]] = [copy[swapIndex], copy[index]];
+  }
+  return copy;
+}
+
+const POS_LABEL_TR: Record<PartOfSpeech, string> = {
+  verb: "fiil (verb)",
+  noun: "isim (noun)",
+  adjective: "sıfat (adjective)",
+  adverb: "zarf (adverb)",
+};
+
+/**
+ * Alıştırmalar elle doğrulanmış sözlük verisinden (vocabulary-lexicon.ts) üretilir:
+ * her kelimenin kendi cümlesi, aynı türden ve cümleye uymayan çeldiricileri ve gerçek
+ * kelime ailesi kullanılır. Sözlükte olmayan kelime için ilgili alıştırma atlanır.
+ */
+function createVocabularyActivities(items: VocabularyItem[]): VocabularyActivity[] {
+  const daySeed = items.map((item) => item.word).join("|");
+  const trMeaningByWord = new Map(items.map((item) => [item.word.toLowerCase(), item.trMeaning]));
+  const entries = items.map((item) => getLexiconEntry(item.word)).filter((entry): entry is LexiconEntry => Boolean(entry));
+  const [first, second, third, fourth, fifth] = entries;
+  const activities: VocabularyActivity[] = [];
+
+  const otherEntries = (target: LexiconEntry) =>
+    VOCABULARY_LEXICON.filter(
+      (entry) => entry.word !== target.word && (!target.group || entry.group !== target.group),
+    );
+
+  /** Önce aynı türden, yetmezse diğer türlerden 3 çeldirici seçer. */
+  const pickDistractors = (target: LexiconEntry, select: (entry: LexiconEntry) => string, seed: string) => {
+    const correct = select(target);
+    const samePos = otherEntries(target).filter((entry) => entry.pos === target.pos).map(select);
+    const otherPos = otherEntries(target).filter((entry) => entry.pos !== target.pos).map(select);
+    return [...shuffleOptions(samePos, `${seed}-same`), ...shuffleOptions(otherPos, `${seed}-other`)]
+      .filter((value, index, array) => value !== correct && array.indexOf(value) === index)
+      .slice(0, 3);
+  };
+
+  if (first) {
+    activities.push({
       type: "fill-in-the-blanks",
       title: "Exam Context Fill",
-      prompt: `Choose the best word to complete the sentence: Students should ______ exam stress by using a fixed revision routine.`,
+      prompt: `Choose the best word to complete the sentence: ${first.blankSentence}`,
       answer: first.word,
-      explanation: `${first.word} fits because the sentence requires a verb meaning reduce or make less severe.`,
-      options: [first.word, second.word, third.word, fourth.word],
-    },
-    {
+      explanation: `"${first.word}" (${first.definition}) is the only option that fits both the grammar and the meaning of the sentence.`,
+      options: shuffleOptions([first.word, ...first.fillDistractors], `fill-${daySeed}`),
+    });
+  }
+
+  if (second) {
+    const distractors = pickDistractors(second, (entry) => entry.synonym, `syn-pool-${daySeed}`);
+    activities.push({
       type: "synonym-selection",
       title: "Synonym Precision",
-      prompt: `Which option is closest in meaning to ${second.word}?`,
+      prompt: `Which option is closest in meaning to "${second.word}"?`,
       answer: second.synonym,
-      explanation: `${second.synonym} preserves the academic meaning of ${second.word} in exam-style usage.`,
-      options: [second.synonym, first.word, third.word, second.antonym ?? "irrelevant"],
-    },
-    {
+      explanation: `"${second.synonym}" preserves the meaning of "${second.word}" (${second.definition}).`,
+      options: shuffleOptions([second.synonym, ...distractors], `syn-${daySeed}`),
+    });
+  }
+
+  if (third) {
+    activities.push({
       type: "collocation-completion",
       title: "Collocation Builder",
-      prompt: `Complete the collocation with the target word: ${third.collocation.replace(third.word, "______")}`,
+      prompt: `Complete the common collocation with today's target word (anlamı: ${trMeaningByWord.get(third.word) ?? third.definition}): ${third.collocation.replace(third.word, "______")}`,
       answer: third.word,
-      explanation: `${third.collocation} is a natural academic collocation that may appear in exam passages.`,
-    },
-    {
+      explanation: `"${third.collocation}" is a natural academic collocation that often appears in exam passages.`,
+    });
+  }
+
+  if (fourth) {
+    const distractors = pickDistractors(fourth, (entry) => entry.definition, `ctx-pool-${daySeed}`);
+    activities.push({
       type: "context-meaning",
       title: "Meaning in Context",
-      prompt: `In the sentence "The committee needed a ${fourth.word} framework before expanding the policy," what does ${fourth.word} most nearly suggest?`,
-      answer: fourth.englishDefinition,
-      explanation: `The context points to the precise academic sense of ${fourth.word}, not a vague everyday meaning.`,
-      options: [
-        fourth.englishDefinition,
-        "a completely emotional reaction",
-        "a temporary speaking error",
-        "a purely personal preference",
-      ],
-    },
-    {
+      prompt: `In the sentence "${fourth.blankSentence.replace("______", fourth.word)}", what does "${fourth.word}" most nearly mean?`,
+      answer: fourth.definition,
+      explanation: `In this context "${fourth.word}" means ${fourth.definition}.`,
+      options: shuffleOptions([fourth.definition, ...distractors], `ctx-${daySeed}`),
+    });
+  }
+
+  const formationTarget = [fifth, ...entries].find((entry) => entry && entry.family.length > 0);
+  if (formationTarget) {
+    const member = formationTarget.family[0];
+    const otherForms = VOCABULARY_LEXICON.flatMap((entry) => (entry.word === formationTarget.word ? [] : entry.family));
+    const fillers = [
+      ...shuffleOptions(otherForms.filter((candidate) => candidate.pos === member.pos).map((candidate) => candidate.form), `wf-same-${daySeed}`),
+      ...shuffleOptions(otherForms.filter((candidate) => candidate.pos !== member.pos).map((candidate) => candidate.form), `wf-other-${daySeed}`),
+    ];
+    // Temel kelime şık olarak verilmez ("attribute" gibi bazı kelimeler hem fiil hem isimdir).
+    const options = [member.form, ...formationTarget.family.slice(1).map((item) => item.form), ...fillers]
+      .filter((value, index, array) => array.indexOf(value) === index)
+      .slice(0, 4);
+    activities.push({
       type: "word-formation",
       title: "Word Family Shift",
-      prompt: `Rewrite the idea by changing the target word into a suitable family member: "The team remained ${fifth.word} during the crisis."`,
-      answer: fifth.wordFamily[1] ?? fifth.word,
-      explanation: `This task checks whether you can move from the base form to another member of the same word family without losing meaning.`,
-    },
-    {
+      prompt: `Which word is the ${POS_LABEL_TR[member.pos]} form of "${formationTarget.word}"?`,
+      answer: member.form,
+      explanation: `"${member.form}" is the ${member.pos} form in the word family of "${formationTarget.word}".`,
+      options: shuffleOptions(options, `wf-${daySeed}`),
+    });
+  }
+
+  if (first) {
+    activities.push({
       type: "rewrite",
       title: "Sentence Upgrade",
-      prompt: `Rewrite this sentence in more academic English by using ${first.word}: "The policy reduced the damage caused by sudden price changes."`,
-      answer: `The policy helped ${first.word} the damage caused by sudden price changes.`,
-      explanation: `The goal is to replace a basic verb phrase with a more exam-appropriate academic choice.`,
-    },
-  ];
+      prompt: `Write your own exam-style sentence using "${first.word}". Then compare it with the model answer.`,
+      answer: first.blankSentence.replace("______", first.word),
+      explanation: `A strong sentence uses "${first.word}" with its typical meaning (${first.definition}) and a natural collocation such as "${first.collocation}".`,
+    });
+  }
+
+  return activities;
 }
 
 function createReadingQuestionFallbacks(

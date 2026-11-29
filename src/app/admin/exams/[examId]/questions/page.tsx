@@ -11,13 +11,14 @@ import { prisma } from "@/src/lib/prisma";
 
 type PageProps = { params: Promise<{ examId: string }> };
 
+// Seçilmemiş cevap "A" sayılmaz; boş kalır ve sürüm yayına alınamaz.
 function normalizeAnswer(value: FormDataEntryValue | null) {
   if (typeof value !== "string") {
-    return "A";
+    return "";
   }
 
   const normalized = value.trim().toUpperCase();
-  return ["A", "B", "C", "D", "E"].includes(normalized) ? normalized : "A";
+  return ["A", "B", "C", "D", "E"].includes(normalized) ? normalized : "";
 }
 
 function normalizeFloat(value: FormDataEntryValue | null, fallback: number | null) {
@@ -52,6 +53,12 @@ export default async function AdminExamQuestionsPage({ params }: PageProps) {
   async function saveQuestionAction(formData: FormData) {
     "use server";
 
+    // Server action'lar herkese açık POST uç noktalarıdır; yetki her çağrıda kontrol edilir.
+    const actionSession = await getServerSession(authOptions);
+    if (!actionSession || actionSession.user.role !== "ADMIN") {
+      throw new Error("Unauthorized");
+    }
+
     const questionId = String(formData.get("questionId") ?? "").trim();
     const mode = String(formData.get("mode") ?? "save").trim();
     if (!questionId) {
@@ -70,6 +77,17 @@ export default async function AdminExamQuestionsPage({ params }: PageProps) {
       throw new Error("Question text ve tum secenekler zorunlu.");
     }
 
+    const correctAnswer = normalizeAnswer(formData.get("correctAnswer"));
+    if (mode === "verify" && !correctAnswer) {
+      throw new Error("Doğru cevap seçilmeden soru doğrulanamaz.");
+    }
+
+    // Soru bu sınava ait olmalı (başka sınavın sorusu düzenlenemez).
+    const owned = await prisma.examQuestion.findFirst({ where: { id: questionId, examModuleId: examId }, select: { id: true } });
+    if (!owned) {
+      throw new Error("Soru bu sınava ait değil.");
+    }
+
     await prisma.examQuestion.update({
       where: { id: questionId },
       data: {
@@ -79,7 +97,7 @@ export default async function AdminExamQuestionsPage({ params }: PageProps) {
         optionC,
         optionD,
         optionE,
-        correctAnswer: normalizeAnswer(formData.get("correctAnswer")),
+        correctAnswer,
         difficultyLabel: String(formData.get("difficultyLabel") ?? "").trim() || null,
         parseConfidence: normalizeFloat(formData.get("parseConfidence"), null),
         topicTags: parseTags(formData.get("topicTags")),
@@ -122,14 +140,15 @@ export default async function AdminExamQuestionsPage({ params }: PageProps) {
                     key={fieldName}
                     name={fieldName}
                     defaultValue={optionValue}
-                    className={`rounded-2xl border px-3 py-2 text-sm ${String(optionValue).startsWith(question.correctAnswer) ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-100" : "border-white/10 bg-black/20 text-zinc-300"}`}
+                    className={`rounded-2xl border px-3 py-2 text-sm ${question.correctAnswer && String(optionValue).startsWith(question.correctAnswer) ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-100" : "border-white/10 bg-black/20 text-zinc-300"}`}
                   />
                 ))}
               </div>
               <div className="mt-4 grid gap-3 md:grid-cols-4">
                 <label className="space-y-2 text-xs text-zinc-400">
                   <span>Correct answer</span>
-                  <select name="correctAnswer" defaultValue={question.correctAnswer} className="w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-zinc-200">
+                  <select name="correctAnswer" defaultValue={question.correctAnswer} className={`w-full rounded-xl border px-3 py-2 text-sm text-zinc-200 ${question.correctAnswer ? "border-white/10 bg-black/20" : "border-amber-500/40 bg-amber-500/10"}`}>
+                    <option value="">— Seçilmedi —</option>
                     {["A", "B", "C", "D", "E"].map((letter) => (
                       <option key={letter} value={letter}>{letter}</option>
                     ))}

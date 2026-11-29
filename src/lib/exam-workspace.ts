@@ -39,7 +39,8 @@ export async function getStudentExamWorkspace(slug: string, userId: string) {
     prisma.examVersion.findFirst({
       where: {
         examModuleId: exam.id,
-        ...(exam.activeVersionId ? { id: exam.activeVersionId } : {}),
+        // Öğrenciler yalnızca yayındaki sürümü görür (taslak PDF sürümleri veya adaptive oturum sürümleri değil).
+        ...(exam.activeVersionId ? { id: exam.activeVersionId } : { isActive: true }),
       },
       orderBy: { versionNumber: "desc" },
       include: {
@@ -143,7 +144,8 @@ export async function getAdminExamWorkspace(examId: string) {
   const activeVersion = await prisma.examVersion.findFirst({
     where: {
       examModuleId: exam.id,
-      ...(exam.activeVersionId ? { id: exam.activeVersionId } : {}),
+      // Admin en son içe aktarılan (taslak olabilir) sürümü düzenler; adaptive oturum sürümleri hariç.
+      NOT: { label: { startsWith: "Adaptive session" } },
     },
     orderBy: { versionNumber: "desc" },
     include: {
@@ -300,9 +302,17 @@ export async function getAdminExamWorkspace(examId: string) {
     return summary;
   }, {});
 
+  // Düzenlenen sürüm yayındaki sürüm mü, yoksa yayına alınmayı bekleyen taslak mı?
+  const isEditingLiveVersion = Boolean(activeVersion && activeVersion.id === exam.activeVersionId);
+  const missingAnswerCount = (activeVersion?.questions ?? []).filter(
+    (question) => !/^[A-E]$/.test(question.correctAnswer.trim().toUpperCase()),
+  ).length;
+
   return {
     exam,
     activeVersion,
+    isEditingLiveVersion,
+    missingAnswerCount,
     submittedAttemptCount,
     inProgressAttemptCount,
     averageNet: averageMetrics._avg.netScore ?? 0,

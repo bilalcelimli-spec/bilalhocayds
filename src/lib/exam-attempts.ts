@@ -410,6 +410,10 @@ async function ensureExamVersion(examModuleId: string) {
     });
 
     if (activeVersion && activeVersion.questions.length > 0) {
+      // Cevap anahtarı eksik soru varsa sınav puanlanamaz; öğrenci başlatamaz.
+      if (activeVersion.questions.some((question) => !normalizeSelectedAnswer(question.correctAnswer))) {
+        throw new Error("EXAM_VERSION_NOT_READY");
+      }
       return activeVersion;
     }
   }
@@ -417,6 +421,11 @@ async function ensureExamVersion(examModuleId: string) {
   const normalizedContent = normalizeLegacyExamContent(exam.contentJson as Prisma.JsonValue);
   if (normalizedContent.questions.length === 0) {
     throw new Error("EXAM_VERSION_EMPTY");
+  }
+
+  const legacyQuestions = [...normalizedContent.questions, ...normalizedContent.sections.flatMap((section) => section.questions)];
+  if (legacyQuestions.some((question) => !normalizeSelectedAnswer(question.answer))) {
+    throw new Error("EXAM_VERSION_NOT_READY");
   }
 
   const versionNumber = (exam.versions[0]?.versionNumber ?? 0) + 1;
@@ -470,7 +479,8 @@ async function ensureExamVersion(examModuleId: string) {
             optionC: options[2],
             optionD: options[3],
             optionE: options[4],
-            correctAnswer: normalizeSelectedAnswer(question.answer) ?? "A",
+            // Cevabı olmayan soru "A" sayılmaz; sınav bu durumda başlatılamaz.
+            correctAnswer: normalizeSelectedAnswer(question.answer) ?? "",
             status: "VERIFIED",
             isVerified: true,
             parseConfidence: 1,
