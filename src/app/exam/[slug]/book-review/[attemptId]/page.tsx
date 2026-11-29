@@ -8,6 +8,7 @@ import { ReviewBookingCheckout } from "@/src/components/exam/review-booking-chec
 import { getExamAttemptResult } from "@/src/lib/exam-attempts";
 import { getReviewFollowUpActionLabel, getReviewSlotOptions, parseReviewBookingNotes, updateStudentReviewBookingPreference } from "@/src/lib/exam-review-bookings";
 import { formatCurrency } from "@/src/lib/exam-workspace";
+import { toIstanbulDateTimeLocalValue } from "@/src/lib/istanbul-time";
 import { prisma } from "@/lib/prisma";
 
 type PageProps = { params: Promise<{ slug: string; attemptId: string }> };
@@ -138,7 +139,7 @@ export default async function MockExamBookReviewPage({ params }: PageProps) {
             <div className="mt-5 grid gap-3">
               <select
                 name="scheduledStartAt"
-                defaultValue={latestBooking.scheduledStartAt ? latestBooking.scheduledStartAt.toISOString().slice(0, 16) : ""}
+                defaultValue={toIstanbulDateTimeLocalValue(latestBooking.scheduledStartAt)}
                 className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white"
               >
                 <option value="">Uygun slot sec...</option>
@@ -170,7 +171,7 @@ export default async function MockExamBookReviewPage({ params }: PageProps) {
             initialFullName={session.user.name ?? ""}
             initialEmail={session.user.email ?? ""}
             slotOptions={slotOptions}
-            initialPreferredSlot={latestBooking?.scheduledStartAt ? latestBooking.scheduledStartAt.toISOString().slice(0, 16) : ""}
+            initialPreferredSlot={toIstanbulDateTimeLocalValue(latestBooking?.scheduledStartAt)}
             initialBookingNote={parsedNotes.studentNote ?? ""}
           />
         ) : latestBooking ? (

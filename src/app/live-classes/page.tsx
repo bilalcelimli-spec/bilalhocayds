@@ -5,6 +5,8 @@ import { prisma } from "@/src/lib/prisma";
 import { LiveClassSinglePurchase } from "@/src/components/payment/live-class-single-purchase";
 import { buildZoomDesktopLink, getMeetingPlatformLabel } from "@/src/lib/meeting-platform";
 import { format } from "date-fns";
+
+import { isLiveClassNotFinished } from "@/src/lib/istanbul-time";
 import { tr } from "date-fns/locale";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/src/auth";
@@ -50,8 +52,9 @@ export default async function LiveClassesPage() {
 			: Promise.resolve(null),
 	]);
 	const hasLiveClassPlan = Boolean(activeLiveClassSubscription) || hasManualLiveClassAccess;
-	const upcomingClasses = classes.filter((item) => item.scheduledAt >= now);
-	const pastClasses = classes.filter((item) => item.scheduledAt < now);
+	// Başlamış ama bitmemiş dersler de "yaklaşan" sayılır; böylece Katıl bağlantısı ders boyunca görünür.
+	const upcomingClasses = classes.filter((item) => isLiveClassNotFinished(item, now));
+	const pastClasses = classes.filter((item) => !isLiveClassNotFinished(item, now));
 	const nextClass = upcomingClasses[0];
 	const purchasableCount = upcomingClasses.filter((item) => (item.singlePrice ?? 0) > 0).length;
 	const startOfWeek = new Date(now);

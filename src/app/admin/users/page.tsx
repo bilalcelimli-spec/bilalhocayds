@@ -8,7 +8,9 @@ import { revalidatePath } from "next/cache";
 import bcrypt from "bcrypt";
 
 import { authOptions } from "@/src/auth";
+import { AdminNotice, buildAdminNoticeUrl } from "@/src/components/admin/admin-notice";
 import { DashboardShell } from "@/src/components/dashboard/shell";
+import { deleteUserSafely } from "@/src/lib/safe-delete";
 import { prisma } from "@/src/lib/prisma";
 
 const adminNavItems = [
@@ -306,16 +308,23 @@ async function deleteUserAction(formData: FormData) {
   "use server";
   await assertAdmin();
 
+  const session = await getServerSession(authOptions);
   const userId = String(formData.get("userId") ?? "");
-  if (!userId) {
+  if (!userId || !session?.user?.id) {
     return;
   }
 
-  await prisma.user.delete({ where: { id: userId } });
+  // Kendini/son admini silme ve ödeme geçmişi olan kullanıcıyı silme engellenir.
+  const result = await deleteUserSafely(session.user.id, userId);
   revalidateStudentAccessPaths();
+
+  if (result.status === "blocked" || result.status === "archived") {
+    redirect(buildAdminNoticeUrl("/admin/users", result.message));
+  }
 }
 
-export default async function AdminUsersPage() {
+export default async function AdminUsersPage({ searchParams }: { searchParams?: Promise<{ notice?: string }> }) {
+  const notice = (searchParams ? await searchParams : undefined)?.notice ?? null;
   const session = await getServerSession(authOptions);
   if (!session || session.user.role !== "ADMIN") redirect("/dashboard");
 
@@ -415,6 +424,7 @@ export default async function AdminUsersPage() {
       userName={session.user.name ?? undefined}
       userRole={session.user.role}
     >
+      <AdminNotice message={notice} />
       <div className="flex flex-wrap items-center gap-4">
         <Link
           href="/admin"

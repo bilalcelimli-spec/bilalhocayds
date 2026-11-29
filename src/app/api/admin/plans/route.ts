@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 
 import { authOptions } from "@/src/auth";
 import { prisma } from "@/src/lib/prisma";
+import { deletePlanSafely } from "@/src/lib/safe-delete";
 
 type PlanPayload = {
   id?: string;
@@ -245,6 +246,15 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "Plan id zorunludur." }, { status: 400 });
   }
 
-  await prisma.plan.delete({ where: { id } });
-  return NextResponse.json({ success: true });
+  // Aboneliği/siparişi olan paket silinmez, pasife alınır (ödeme geçmişi korunur).
+  const result = await deletePlanSafely(id);
+  if (result.status === "not_found") {
+    return NextResponse.json({ error: "Plan bulunamadı." }, { status: 404 });
+  }
+
+  return NextResponse.json({
+    success: true,
+    archived: result.status === "archived",
+    message: result.status === "archived" ? result.message : null,
+  });
 }

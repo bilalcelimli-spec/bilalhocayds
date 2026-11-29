@@ -3,11 +3,15 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, CalendarDays, Clock, ExternalLink, Video } from "lucide-react";
 import { format, isPast } from "date-fns";
+
+import { parseIstanbulDateTimeLocal, toIstanbulDateTimeLocalValue } from "@/src/lib/istanbul-time";
 import { tr } from "date-fns/locale";
 import { revalidatePath } from "next/cache";
 
 import { authOptions } from "@/src/auth";
+import { AdminNotice, buildAdminNoticeUrl } from "@/src/components/admin/admin-notice";
 import { DashboardShell } from "@/src/components/dashboard/shell";
+import { deleteLiveClassSafely } from "@/src/lib/safe-delete";
 import { buildZoomDesktopLink, getMeetingPlatformLabel } from "@/src/lib/meeting-platform";
 import { prisma } from "@/src/lib/prisma";
 
@@ -48,14 +52,16 @@ async function createClassAction(formData: FormData) {
   const singlePriceRaw = Number(formData.get("singlePrice") ?? 0);
   const singlePrice = Number.isFinite(singlePriceRaw) && singlePriceRaw > 0 ? singlePriceRaw : null;
 
-  if (!title || !scheduledAtRaw || Number.isNaN(durationMinutes)) {
+  // Admin İstanbul saatiyle girer; sunucu UTC olsa da doğru an kaydedilir.
+  const scheduledAt = parseIstanbulDateTimeLocal(scheduledAtRaw);
+  if (!title || !scheduledAt || Number.isNaN(durationMinutes)) {
     return;
   }
 
   await prisma.liveClass.create({
     data: {
       title,
-      scheduledAt: new Date(scheduledAtRaw),
+      scheduledAt,
       durationMinutes,
       meetingLink,
       recordingUrl,
@@ -84,7 +90,8 @@ async function updateClassAction(formData: FormData) {
   const singlePriceRaw = Number(formData.get("singlePrice") ?? 0);
   const singlePrice = Number.isFinite(singlePriceRaw) && singlePriceRaw > 0 ? singlePriceRaw : null;
 
-  if (!id || !title || !scheduledAtRaw || Number.isNaN(durationMinutes)) {
+  const scheduledAt = parseIstanbulDateTimeLocal(scheduledAtRaw);
+  if (!id || !title || !scheduledAt || Number.isNaN(durationMinutes)) {
     return;
   }
 
@@ -92,7 +99,7 @@ async function updateClassAction(formData: FormData) {
     where: { id },
     data: {
       title,
-      scheduledAt: new Date(scheduledAtRaw),
+      scheduledAt,
       durationMinutes,
       meetingLink,
       recordingUrl,
@@ -115,17 +122,20 @@ async function deleteClassAction(formData: FormData) {
     return;
   }
 
-  await prisma.liveClass.delete({ where: { id } });
+  // Ödenmiş satın alması olan ders silinmez (ödeme kayıtları korunur).
+  const result = await deleteLiveClassSafely(id);
   revalidatePath("/admin/live-classes");
   revalidatePath("/admin");
+
+  if (result.status === "blocked" || result.status === "archived") {
+    redirect(buildAdminNoticeUrl("/admin/live-classes", result.message));
+  }
 }
 
-function toLocalDatetimeValue(date: Date) {
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 16);
-}
+const toLocalDatetimeValue = toIstanbulDateTimeLocalValue;
 
-export default async function AdminLiveClassesPage() {
+export default async function AdminLiveClassesPage({ searchParams }: { searchParams?: Promise<{ notice?: string }> }) {
+  const notice = (searchParams ? await searchParams : undefined)?.notice ?? null;
   const session = await getServerSession(authOptions);
   if (!session || session.user.role !== "ADMIN") redirect("/dashboard");
 
@@ -148,6 +158,7 @@ export default async function AdminLiveClassesPage() {
       userName={session.user.name ?? undefined}
       userRole={session.user.role}
     >
+      <AdminNotice message={notice} />
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-3">
         <Link

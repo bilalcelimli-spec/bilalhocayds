@@ -392,7 +392,8 @@ model Subscription {
   updatedAt    DateTime           @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  // Restrict: abonelikleri olan paket silinemez (ödeme geçmişi korunur); uygulama pasife alır.
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Restrict)
 }
 
 // Bir paket satın alma denemesi. Abonelik yalnızca PayTR başarılı callback'i
@@ -774,7 +775,8 @@ model LiveClassPurchase {
   createdAt       DateTime                @default(now())
   updatedAt       DateTime                @updatedAt
 
-  liveClass LiveClass @relation(fields: [liveClassId], references: [id], onDelete: Cascade)
+  // Restrict: satın alması olan canlı ders silinip ödeme kayıtları kaybolmaz.
+  liveClass LiveClass @relation(fields: [liveClassId], references: [id], onDelete: Restrict)
   user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
 }
 
@@ -1287,7 +1289,7 @@ model ExamPricingRule {
 
 model AdminAuditLog {
   id          String   @id @default(cuid())
-  actorUserId String
+  actorUserId String?
   targetType  String
   targetId    String
   action      String
@@ -1296,7 +1298,8 @@ model AdminAuditLog {
   metadataJson Json?
   createdAt   DateTime @default(now())
 
-  actor User @relation(fields: [actorUserId], references: [id], onDelete: Cascade)
+  // SetNull: kullanıcı silinse de denetim kaydı korunur.
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
 
   @@index([actorUserId, createdAt])
   @@index([targetType, targetId])
@@ -1318,6 +1321,7 @@ model ExamPurchase {
   createdAt       DateTime                @default(now())
   updatedAt       DateTime                @updatedAt
 
-  examModule ExamModule @relation(fields: [examModuleId], references: [id], onDelete: Cascade)
+  // Restrict: satışı olan sınav silinemez; uygulama sınavı arşivler (isActive=false).
+  examModule ExamModule @relation(fields: [examModuleId], references: [id], onDelete: Restrict)
   user       User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
 }

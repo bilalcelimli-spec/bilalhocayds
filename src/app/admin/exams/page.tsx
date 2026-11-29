@@ -8,7 +8,9 @@ import { revalidatePath } from "next/cache";
 import type { Prisma } from "@prisma/client";
 
 import { authOptions } from "@/src/auth";
+import { AdminNotice, buildAdminNoticeUrl } from "@/src/components/admin/admin-notice";
 import { DashboardShell } from "@/src/components/dashboard/shell";
+import { deleteExamSafely } from "@/src/lib/safe-delete";
 import { examModule, prisma } from "@/src/lib/prisma";
 
 const adminNavItems = [
@@ -179,10 +181,15 @@ async function deleteExamAction(formData: FormData) {
     return;
   }
 
-  await examModule.delete({ where: { id } });
+  // Satışı/denemesi olan sınav silinmez, arşivlenir.
+  const result = await deleteExamSafely(id);
   revalidatePath("/admin/exams");
   revalidatePath("/admin");
   revalidatePath("/exam");
+
+  if (result.status === "blocked" || result.status === "archived") {
+    redirect(buildAdminNoticeUrl("/admin/exams", result.message));
+  }
 }
 
 async function revalidatePlanRelations(planId: string) {
@@ -249,7 +256,8 @@ async function detachExamFromPlanAction(formData: FormData) {
   await revalidatePlanRelations(planId);
 }
 
-export default async function AdminExamsPage() {
+export default async function AdminExamsPage({ searchParams }: { searchParams?: Promise<{ notice?: string }> }) {
+  const notice = (searchParams ? await searchParams : undefined)?.notice ?? null;
   const session = await getServerSession(authOptions);
   if (!session || session.user.role !== "ADMIN") redirect("/dashboard");
 
@@ -336,6 +344,7 @@ export default async function AdminExamsPage() {
       userName={session.user.name ?? undefined}
       userRole={session.user.role}
     >
+      <AdminNotice message={notice} />
       <div className="flex flex-wrap items-center gap-3">
         <Link
           href="/admin"

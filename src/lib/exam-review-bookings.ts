@@ -1,4 +1,10 @@
 import { prisma } from "@/lib/prisma";
+import {
+  ISTANBUL_TIME_ZONE,
+  istanbulDateAtHour,
+  parseIstanbulDateTimeLocal,
+  toIstanbulDateTimeLocalValue,
+} from "@/src/lib/istanbul-time";
 
 export const REVIEW_FOLLOW_UP_ACTIONS = [
   "FOLLOW_UP_EXAM",
@@ -26,13 +32,9 @@ const REVIEW_SLOT_HOURS = [10, 12, 14, 16, 18, 20] as const;
 const SLOT_LOOKAHEAD_DAYS = 10;
 const SLOT_MIN_LEAD_HOURS = 2;
 
+// Slot değerleri ve admin girişleri İstanbul saatiyle ("YYYY-MM-DDTHH:mm") taşınır.
 function parseScheduleInput(value: string) {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
-function createDateAtHour(reference: Date, hour: number) {
-  return new Date(reference.getFullYear(), reference.getMonth(), reference.getDate(), hour, 0, 0, 0);
+  return parseIstanbulDateTimeLocal(value);
 }
 
 function formatSlotLabel(date: Date) {
@@ -42,6 +44,7 @@ function formatSlotLabel(date: Date) {
     month: "long",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: ISTANBUL_TIME_ZONE,
   }).format(date);
 }
 
@@ -122,16 +125,14 @@ export function getReviewSlotOptions(now = new Date()): ReviewSlotOption[] {
   const earliestAllowed = new Date(now.getTime() + SLOT_MIN_LEAD_HOURS * 60 * 60 * 1000);
 
   for (let dayOffset = 0; dayOffset < SLOT_LOOKAHEAD_DAYS; dayOffset += 1) {
-    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset);
-
     for (const hour of REVIEW_SLOT_HOURS) {
-      const slot = createDateAtHour(day, hour);
+      const slot = istanbulDateAtHour(now, dayOffset, hour);
       if (slot <= earliestAllowed) {
         continue;
       }
 
       options.push({
-        value: slot.toISOString().slice(0, 16),
+        value: toIstanbulDateTimeLocalValue(slot),
         label: formatSlotLabel(slot),
       });
     }
@@ -152,7 +153,7 @@ export function normalizeReviewSlotSelection(value: string | null | undefined) {
   }
 
   const allowedValues = new Set(getReviewSlotOptions().map((option) => option.value));
-  const parsedValue = parsed.toISOString().slice(0, 16);
+  const parsedValue = toIstanbulDateTimeLocalValue(parsed);
   return allowedValues.has(parsedValue) ? parsed : null;
 }
 

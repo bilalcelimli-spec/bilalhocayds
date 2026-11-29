@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { jwtVerify } from "jose";
+import { getOngoingLiveClassLowerBound, isLiveClassNotFinished } from "@/src/lib/istanbul-time";
 import { prisma } from "@/src/lib/prisma";
 
 function getJwtSecret(): Uint8Array {
@@ -25,11 +26,12 @@ export async function GET(req: NextRequest) {
     const userId = await getUserId(req);
     const [liveClasses, activeLiveClassSubscription, purchases] = await Promise.all([
       prisma.liveClass.findMany({
+        // Devam eden dersler de dönülür ki katılım bağlantısı ders boyunca erişilebilir olsun.
         where: {
-          scheduledAt: { gte: now },
+          scheduledAt: { gte: getOngoingLiveClassLowerBound(now) },
         },
         orderBy: { scheduledAt: "asc" },
-        take: 20,
+        take: 40,
         select: {
           id: true,
           title: true,
@@ -64,8 +66,10 @@ export async function GET(req: NextRequest) {
     const purchasedClassIds = new Set(purchases.map((item) => item.liveClassId));
     const hasPlanAccess = Boolean(activeLiveClassSubscription);
 
+    const activeLiveClasses = liveClasses.filter((cls) => isLiveClassNotFinished(cls, now)).slice(0, 20);
+
     return NextResponse.json(
-      liveClasses.map((cls) => ({
+      activeLiveClasses.map((cls) => ({
         id: cls.id,
         title: cls.title,
         description: cls.description,
