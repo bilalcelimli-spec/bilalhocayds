@@ -27,6 +27,8 @@ declare module "next-auth" {
 declare module "next-auth/jwt" {
   interface JWT {
     role?: string;
+    /** Kullanıcının oturum sürümü; şifre değişince artar ve eski oturumlar reddedilir. */
+    sv?: number;
     hasActiveSubscription?: boolean;
     hasStudentPlatformAccess?: boolean;
     subscriptionEndsAt?: string | null;

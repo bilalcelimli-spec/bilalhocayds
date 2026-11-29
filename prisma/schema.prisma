@@ -231,6 +231,8 @@ model User {
   name           String?
   email          String          @unique
   password       String?
+  // Şifre değiştiğinde (sıfırlama, admin değişikliği) artar; eski web/mobil oturumları geçersiz kılar.
+  sessionVersion Int      @default(0)
   role           UserRole        @default(STUDENT)
   image          String?
   createdAt      DateTime        @default(now())

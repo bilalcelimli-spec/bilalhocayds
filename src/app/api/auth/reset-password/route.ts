@@ -67,22 +67,36 @@ export async function POST(request: Request) {
 
     const hashedPassword = await bcrypt.hash(parsed.data.password, 10);
 
-    await prisma.$transaction([
-      prisma.user.update({
-        where: { id: resetToken.user.id },
-        data: { password: hashedPassword },
-      }),
-      prisma.passwordResetToken.update({
-        where: { id: resetToken.id },
+    const consumed = await prisma.$transaction(async (tx) => {
+      // Token'ı atomik olarak tüket: eşzamanlı iki istekten yalnızca biri başarılı olur.
+      const claimed = await tx.passwordResetToken.updateMany({
+        where: { id: resetToken.id, usedAt: null, expiresAt: { gte: new Date() } },
         data: { usedAt: new Date() },
-      }),
-      prisma.passwordResetToken.deleteMany({
+      });
+
+      if (claimed.count !== 1) {
+        return false;
+      }
+
+      await tx.user.update({
+        where: { id: resetToken.user.id },
+        // sessionVersion artışı, bu hesabın açık tüm web ve mobil oturumlarını geçersiz kılar.
+        data: { password: hashedPassword, sessionVersion: { increment: 1 } },
+      });
+
+      await tx.passwordResetToken.deleteMany({
         where: {
           userId: resetToken.user.id,
           id: { not: resetToken.id },
         },
-      }),
-    ]);
+      });
+
+      return true;
+    });
+
+    if (!consumed) {
+      return Response.json({ error: "Bu sıfırlama bağlantısı geçersiz veya süresi dolmuş." }, { status: 400 });
+    }
 
     return Response.json({ message: "Şifren başarıyla güncellendi." });
   } catch {

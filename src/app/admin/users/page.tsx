@@ -298,7 +298,8 @@ async function updateUserPasswordAction(formData: FormData) {
   const hashedPassword = await bcrypt.hash(password, 10);
   await prisma.user.update({
     where: { id: userId },
-    data: { password: hashedPassword },
+    // Admin şifre değiştirdiğinde kullanıcının açık oturumları kapanır.
+    data: { password: hashedPassword, sessionVersion: { increment: 1 } },
   });
 
   revalidatePath("/admin/users");

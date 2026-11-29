@@ -1,5 +1,4 @@
 import { DailyContentModule } from "@prisma/client";
-import { jwtVerify } from "jose";
 import { getServerSession } from "next-auth";
 import { NextResponse } from "next/server";
 
@@ -10,6 +9,7 @@ import {
   assessReadingModuleQuality,
   assessVocabularyModuleQuality,
 } from "@/src/lib/ai-quality";
+import { verifyMobileUser } from "@/src/lib/mobile-auth";
 import { prisma } from "@/src/lib/prisma";
 import { isRateLimited } from "@/src/lib/rate-limit";
 import { canAccessDailyContentModule, getOrCreateStudentDailyContent } from "@/src/lib/student-daily-content";
@@ -29,12 +29,6 @@ const REQUESTS_PER_MINUTE = 20;
 
 type AiUser = { id: string; role: string };
 
-function getMobileJwtSecret() {
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) throw new Error("NEXTAUTH_SECRET is not set");
-  return new TextEncoder().encode(secret);
-}
-
 async function loadUser(userId: string | null | undefined): Promise<AiUser | null> {
   if (!userId) return null;
   return prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true } });
@@ -46,15 +40,7 @@ export async function resolveWebAiUser() {
 }
 
 export async function resolveMobileAiUser(request: Request) {
-  const auth = request.headers.get("authorization");
-  if (!auth?.startsWith("Bearer ")) return null;
-
-  try {
-    const { payload } = await jwtVerify(auth.slice(7), getMobileJwtSecret());
-    return loadUser(typeof payload.sub === "string" ? payload.sub : null);
-  } catch {
-    return null;
-  }
+  return verifyMobileUser(request);
 }
 
 async function loadDailyContentForUser(user: AiUser | null, moduleKey: DailyContentModule) {

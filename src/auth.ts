@@ -200,6 +200,7 @@ export const authOptions: NextAuthOptions = {
             image: true,
             password: true,
             role: true,
+            sessionVersion: true,
           },
         });
 
@@ -219,6 +220,7 @@ export const authOptions: NextAuthOptions = {
           name: user.name,
           image: user.image,
           role: user.role,
+          sessionVersion: user.sessionVersion,
         };
       },
     }),
@@ -229,10 +231,26 @@ export const authOptions: NextAuthOptions = {
         token.sub = user.id;
         const userRole = (user as { role?: unknown }).role;
         token.role = typeof userRole === "string" ? userRole : token.role;
+        const sessionVersion = (user as { sessionVersion?: unknown }).sessionVersion;
+        token.sv = typeof sessionVersion === "number" ? sessionVersion : 0;
       }
 
       if (!token.sub) {
         return token;
+      }
+
+      // Her oturum okumasında (hafif, birincil anahtarla) kullanıcı ve oturum sürümü
+      // doğrulanır: silinmiş kullanıcılar veya şifresi değişmiş hesapların eski
+      // oturumları anında geçersizleşir. Hata fırlatmak NextAuth'ta oturumu
+      // boşaltır (getServerSession null döner) ve çerezi temizler.
+      const dbUser = await prisma.user.findUnique({
+        where: { id: token.sub },
+        select: { id: true, role: true, sessionVersion: true },
+      });
+
+      const tokenVersion = typeof token.sv === "number" ? token.sv : 0;
+      if (!dbUser || dbUser.sessionVersion !== tokenVersion) {
+        throw new Error("SESSION_REVOKED");
       }
 
       const now = Date.now();
@@ -240,49 +258,28 @@ export const authOptions: NextAuthOptions = {
         Boolean(user) ||
         typeof token.accessHydratedAt !== "number" ||
         now - token.accessHydratedAt > TOKEN_REFRESH_INTERVAL_MS ||
-        typeof token.role !== "string";
+        typeof token.role !== "string" ||
+        token.role !== dbUser.role;
 
       if (!shouldRefreshClaims) {
         return token;
       }
 
-      const dbUser = await prisma.user.findUnique({
-        where: { id: token.sub },
-        select: { id: true, role: true },
-      });
-
-      if (dbUser) {
-        token.sub = dbUser.id;
-        const claims = await buildTokenClaims(dbUser.id, dbUser.role);
-        token.role = claims.role;
-        token.hasActiveSubscription = claims.hasActiveSubscription;
-        token.hasStudentPlatformAccess = claims.hasStudentPlatformAccess;
-        token.subscriptionEndsAt = claims.subscriptionEndsAt;
-        token.hasReadingAccess = claims.hasReadingAccess;
-        token.hasGrammarAccess = claims.hasGrammarAccess;
-        token.hasVocabAccess = claims.hasVocabAccess;
-        token.hasExamAccess = claims.hasExamAccess;
-        token.hasLiveClassesAccess = claims.hasLiveClassesAccess;
-        token.hasLiveRecordingsAccess = claims.hasLiveRecordingsAccess;
-        token.hasContentLibraryAccess = claims.hasContentLibraryAccess;
-        token.hasAIPlannerAccess = claims.hasAIPlannerAccess;
-        token.accessibleExamIds = claims.accessibleExamIds;
-        token.accessHydratedAt = now;
-      } else {
-        token.hasActiveSubscription = false;
-        token.hasStudentPlatformAccess = false;
-        token.subscriptionEndsAt = null;
-        token.hasReadingAccess = false;
-        token.hasGrammarAccess = false;
-        token.hasVocabAccess = false;
-        token.hasExamAccess = false;
-        token.hasLiveClassesAccess = false;
-        token.hasLiveRecordingsAccess = false;
-        token.hasContentLibraryAccess = false;
-        token.hasAIPlannerAccess = false;
-        token.accessibleExamIds = [];
-        token.accessHydratedAt = now;
-      }
+      const claims = await buildTokenClaims(dbUser.id, dbUser.role);
+      token.role = claims.role;
+      token.hasActiveSubscription = claims.hasActiveSubscription;
+      token.hasStudentPlatformAccess = claims.hasStudentPlatformAccess;
+      token.subscriptionEndsAt = claims.subscriptionEndsAt;
+      token.hasReadingAccess = claims.hasReadingAccess;
+      token.hasGrammarAccess = claims.hasGrammarAccess;
+      token.hasVocabAccess = claims.hasVocabAccess;
+      token.hasExamAccess = claims.hasExamAccess;
+      token.hasLiveClassesAccess = claims.hasLiveClassesAccess;
+      token.hasLiveRecordingsAccess = claims.hasLiveRecordingsAccess;
+      token.hasContentLibraryAccess = claims.hasContentLibraryAccess;
+      token.hasAIPlannerAccess = claims.hasAIPlannerAccess;
+      token.accessibleExamIds = claims.accessibleExamIds;
+      token.accessHydratedAt = now;
 
       return token;
     },

@@ -1,8 +1,20 @@
+import { getServerSession } from "next-auth";
+import { redirect } from "next/navigation";
+
+import { authOptions } from "@/src/auth";
 import Link from "next/link";
 import { ArrowUpRight, BadgeCheck, Layers3, Sparkles } from "lucide-react";
 import { RegisterForm } from "@/src/components/common/register-form";
 
-export default function RegisterPage() {
+export const dynamic = "force-dynamic";
+
+export default async function RegisterPage() {
+  // Geçerli (veritabanıyla doğrulanmış) oturumu olan kullanıcı panele yönlendirilir.
+  const session = await getServerSession(authOptions);
+  if (session?.user?.id) {
+    redirect(session.user.role === "STUDENT" && !session.user.hasStudentPlatformAccess ? "/pricing" : "/dashboard");
+  }
+
   return (
     <div className="relative overflow-hidden">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(circle_at_top,rgba(212,168,67,0.14),transparent_55%)]" />

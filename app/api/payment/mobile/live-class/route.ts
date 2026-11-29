@@ -1,25 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { jwtVerify } from "jose";
+import { getMobileUserId } from "@/src/lib/mobile-auth";
 import { z } from "zod";
 import { prisma } from "@/src/lib/prisma";
 import { paytrCheckout, type PaytrCheckoutResult } from "@/lib/payment/paytr-checkout";
-
-function getJwtSecret(): Uint8Array {
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) throw new Error("NEXTAUTH_SECRET is not set");
-  return new TextEncoder().encode(secret);
-}
-
-async function getUserId(req: NextRequest): Promise<string | null> {
-  const auth = req.headers.get("authorization");
-  if (!auth?.startsWith("Bearer ")) return null;
-  try {
-    const { payload } = await jwtVerify(auth.slice(7), await getJwtSecret());
-    return (payload.sub as string) ?? null;
-  } catch {
-    return null;
-  }
-}
 
 const schema = z.object({
   liveClassId: z.string().min(1),
@@ -28,7 +11,7 @@ const schema = z.object({
 });
 
 export async function POST(req: NextRequest) {
-  const userId = await getUserId(req);
+  const userId = await getMobileUserId(req);
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
