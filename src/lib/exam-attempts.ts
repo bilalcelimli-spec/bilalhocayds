@@ -252,8 +252,24 @@ function parseAttemptMetadata(value: Prisma.JsonValue | null | undefined): Attem
   };
 }
 
+function normalizeExamTypeLabel(examType: string) {
+  return examType
+    .toLocaleLowerCase("tr-TR")
+    .replace(/ö/g, "o")
+    .replace(/ü/g, "u")
+    .replace(/ı/g, "i")
+    .replace(/i̇/g, "i");
+}
+
+// YDS, YDT ve YÖKDİL'de yanlış cevaplar doğruları götürmez; puan doğru sayısının
+// toplam soruya oranıyla 100 üzerinden hesaplanır (80 soruda doğru başına 1,25).
+function isOsymStyleExam(examType: string) {
+  const normalized = normalizeExamTypeLabel(examType);
+  return normalized.includes("yds") || normalized.includes("ydt") || normalized.includes("yokdil");
+}
+
 function inferExamContext(examType: string): ExamContext {
-  const normalized = examType.toLowerCase();
+  const normalized = normalizeExamTypeLabel(examType);
   if (normalized.includes("yokdil")) return "YOKDIL";
   if (normalized.includes("ydt")) return "YDT";
   if (normalized.includes("ielts")) return "IELTS";
@@ -546,6 +562,13 @@ function serializeQuestion(question: ExamQuestion & { section: { title: string }
   };
 }
 
+// Sınav devam ederken doğru cevap ve doğruluk bilgisi istemciye gönderilmez.
+function serializeQuestionForAttempt(question: ExamQuestion & { section: { title: string } }) {
+  const { correctAnswer: _correctAnswer, ...rest } = serializeQuestion(question);
+  void _correctAnswer;
+  return rest;
+}
+
 async function computeAndPersistAttemptResult(attemptId: string) {
   const attempt = await prisma.examAttempt.findUnique({
     where: { id: attemptId },
@@ -579,7 +602,12 @@ async function computeAndPersistAttemptResult(attemptId: string) {
   const correctCount = answerUpdates.filter((item) => item.isCorrect).length;
   const blankCount = answerUpdates.filter((item) => !item.selected).length;
   const incorrectCount = answerUpdates.length - correctCount - blankCount;
-  const netScore = Number((correctCount - incorrectCount * 0.25).toFixed(2));
+  const totalQuestions = answerUpdates.length;
+  const osymStyle = isOsymStyleExam(attempt.examModule.examType);
+  const netScore = osymStyle
+    ? correctCount
+    : Number((correctCount - incorrectCount * 0.25).toFixed(2));
+  const score = totalQuestions > 0 ? Number(((correctCount * 100) / totalQuestions).toFixed(2)) : 0;
   const accuracyPercentage = answerUpdates.length > 0 ? Math.round((correctCount / answerUpdates.length) * 100) : 0;
 
   const sectionMap = new Map<string, { total: number; correct: number; blank: number }>();
@@ -617,7 +645,7 @@ async function computeAndPersistAttemptResult(attemptId: string) {
         incorrectCount,
         blankCount,
         netScore,
-        score: correctCount,
+        score,
         accuracyPercentage,
         strongestSection,
         weakestSection,
@@ -627,6 +655,7 @@ async function computeAndPersistAttemptResult(attemptId: string) {
           incorrectCount,
           blankCount,
           netScore,
+          score,
           accuracyPercentage,
         },
       },
@@ -638,7 +667,7 @@ async function computeAndPersistAttemptResult(attemptId: string) {
     incorrectCount,
     blankCount,
     netScore,
-    score: correctCount,
+    score,
     accuracyPercentage,
     strongestSection,
     weakestSection,
@@ -1118,12 +1147,15 @@ export async function getExamAttemptPayload(userId: string, attemptId: string) {
             status: metadata.adaptiveState.status,
           }
         : null,
-    questions: attempt.answers.map((answer) => ({
-      ...serializeQuestion(answer.question),
-      selectedAnswer: answer.selectedAnswer,
-      isFlaggedForReview: answer.isFlaggedForReview,
-      isCorrect: answer.isCorrect,
-    })),
+    questions: attempt.answers.map((answer) => {
+      const isFinished = attempt.status !== AttemptStatus.IN_PROGRESS;
+      return {
+        ...(isFinished ? serializeQuestion(answer.question) : serializeQuestionForAttempt(answer.question)),
+        selectedAnswer: answer.selectedAnswer,
+        isFlaggedForReview: answer.isFlaggedForReview,
+        isCorrect: isFinished ? answer.isCorrect : null,
+      };
+    }),
   };
 }
 
@@ -1155,7 +1187,11 @@ export async function saveExamAttemptAnswers(userId: string, attemptId: string, 
         return [];
       }
 
-      const nextSelected = normalizeSelectedAnswer(input.selectedAnswer ?? current.selectedAnswer);
+      // selectedAnswer: undefined → değiştirme, null → cevabı temizle.
+      const nextSelected =
+        input.selectedAnswer === undefined
+          ? current.selectedAnswer
+          : normalizeSelectedAnswer(input.selectedAnswer);
       const nextFlagState = typeof input.isFlaggedForReview === "boolean" ? input.isFlaggedForReview : current.isFlaggedForReview;
 
       return [

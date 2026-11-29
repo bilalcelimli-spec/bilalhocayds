@@ -21,8 +21,8 @@ export function RegisterForm() {
       setError("Şifreler eşleşmiyor.");
       return;
     }
-    if (password.length < 6) {
-      setError("Şifre en az 6 karakter olmalıdır.");
+    if (password.length < 8) {
+      setError("Şifre en az 8 karakter olmalıdır.");
       return;
     }
 
@@ -94,7 +94,7 @@ export function RegisterForm() {
             type={showPassword ? "text" : "password"}
             required
             className="w-full rounded-[22px] border border-white/12 bg-white/[0.04] px-12 py-3.5 pr-14 text-white outline-none placeholder:text-slate-500 transition focus:border-amber-400/50 focus:ring-1 focus:ring-amber-400/20"
-            placeholder="En az 6 karakter"
+            placeholder="En az 8 karakter"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />

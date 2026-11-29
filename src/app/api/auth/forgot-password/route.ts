@@ -46,7 +46,9 @@ export async function POST(request: Request) {
       },
     });
 
-    if (!user?.password) {
+    // Şifresi olmayan (satın alma sırasında oluşturulmuş) hesaplar da bu adımla
+    // şifre belirleme bağlantısı alabilir; bağlantı yalnızca hesabın e-postasına gider.
+    if (!user) {
       return Response.json(genericResponse);
     }
 

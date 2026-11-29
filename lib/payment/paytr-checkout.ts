@@ -80,6 +80,10 @@ export async function paytrCheckout({
   };
 
   if (!merchantId || !merchantKey || !merchantSalt) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("PayTR credentials are not configured");
+    }
+
     return {
       success: true,
       status: "pending",

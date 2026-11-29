@@ -4,6 +4,11 @@ import { NextResponse } from "next/server";
 
 import { examPurchase, prisma } from "@/src/lib/prisma";
 import { sendExamPurchaseEmail, sendLiveClassPurchaseEmail } from "@/src/lib/mail";
+import {
+  SUBSCRIPTION_ORDER_PREFIX,
+  failSubscriptionOrder,
+  fulfillSubscriptionOrder,
+} from "@/src/lib/subscription-orders";
 
 function createCallbackHash(merchantOid: string, status: string, totalAmount: string): string {
   const merchantKey = process.env.PAYTR_MERCHANT_KEY;
@@ -62,19 +67,42 @@ export async function POST(request: Request) {
     return textResponse("PAYTR notification failed", 400);
   }
 
+  if (merchantOid.startsWith(SUBSCRIPTION_ORDER_PREFIX)) {
+    try {
+      if (status === "success") {
+        const paymentAmountRaw = String(formData.get("payment_amount") ?? "").trim();
+        const paidAmountKurus = /^\d+$/.test(paymentAmountRaw) ? Number(paymentAmountRaw) : null;
+        const result = await fulfillSubscriptionOrder(merchantOid, { paidAmountKurus });
+
+        if (result.outcome === "not_found" || result.outcome === "amount_mismatch" || result.outcome === "plan_missing") {
+          console.error("[paytr/callback] Subscription order could not be activated", { merchantOid, outcome: result.outcome });
+        }
+      } else {
+        await failSubscriptionOrder(merchantOid, failedReasonMsg || failedReasonCode || "PayTR callback failed");
+      }
+    } catch (error) {
+      // "OK" dönülmezse PayTR bildirimi tekrar gönderir.
+      console.error("[paytr/callback] Subscription order processing error", { merchantOid, error });
+      return textResponse("PAYTR notification failed", 500);
+    }
+
+    return textResponse("OK");
+  }
+
+  // Eski akıştan (sub<aboneliğId>) kalan, henüz sonuçlanmamış ödemeler için geriye dönük uyumluluk.
+  // Yalnızca ödeme bekleyen (TRIALING) abonelikler güncellenir; ödenmiş aboneliklere dokunulmaz.
   if (merchantOid.startsWith("sub")) {
     const subscriptionId = merchantOid.slice(3);
-    const nextStatus = status === "success" ? "ACTIVE" : "PAST_DUE";
 
-    await prisma.subscription
-      .update({
-        where: { id: subscriptionId },
-        data: {
-          status: nextStatus,
-          ...(status === "success" ? {} : { autoRenew: false }),
-        },
-      })
-      .catch(() => null);
+    await prisma.subscription.updateMany({
+      where: { id: subscriptionId, status: "TRIALING" },
+      data:
+        status === "success"
+          ? { status: "ACTIVE" }
+          : { status: "PAST_DUE", autoRenew: false },
+    });
+
+    return textResponse("OK");
   }
 
   if (merchantOid.startsWith("livep")) {

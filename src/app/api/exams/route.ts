@@ -17,7 +17,6 @@ export async function GET() {
         questionCount: true,
         description: true,
         instructions: true,
-        contentJson: true,
         updatedAt: true,
       },
     });
